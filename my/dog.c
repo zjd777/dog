@@ -513,10 +513,10 @@ void Leg_Initpos_Reset(void)
 //小腿 1 3 5 7
 void leg_init() // 更换电机只需改此部分
 {
-    uint8_t id = 0;
+    LegId id;
     // 腿0：手动参考姿态约为髋+60°、相对膝-120°，ID0/1分别为髋/膝。
     //只是告了，对应关系
-    id = 0;
+    id = Leg_Front_Right;
     leg[id].const_param.motor_Alpha_id = 0;
     leg[id].const_param.motor_Alpha_dir = 1;   //方向
     leg[id].const_param.start_Alpha = 60.0f * CHANGE_TO_RADIAN;
@@ -527,40 +527,40 @@ void leg_init() // 更换电机只需改此部分
     leg[id].const_param.start_Beta = -120.0f * CHANGE_TO_RADIAN;
     leg[id].const_param.start_motor_Beta = 0.38349548f;
 
-    // 腿1。后面的参数还没有改
-    id = 1;
+    // 腿1：ID2/3 的参考角和方向已确认，电机参考读数在单腿测试启动时采集。
+    id = Leg_Rear_Right;
     leg[id].const_param.motor_Alpha_id = 0;
     leg[id].const_param.motor_Alpha_dir = 1;
-    leg[id].const_param.start_Alpha = -116.41f * REG_TO_RADIN;
+    leg[id].const_param.start_Alpha = 60.0f * CHANGE_TO_RADIAN;
     leg[id].const_param.start_motor_Alpha = 0.1255;
 
     leg[id].const_param.motor_Beta_id = 1;
-    leg[id].const_param.motor_Beta_dir = -1;
-    leg[id].const_param.start_Beta = -203.01f * REG_TO_RADIN;
+    leg[id].const_param.motor_Beta_dir = 1;
+    leg[id].const_param.start_Beta = -120.0f * CHANGE_TO_RADIAN;
     leg[id].const_param.start_motor_Beta = 0.1488;
 
     // 腿2
-    id = 2;
+    id = Leg_Rear_Left;
     leg[id].const_param.motor_Alpha_id = 0;
     leg[id].const_param.motor_Alpha_dir = 1;
-    leg[id].const_param.start_Alpha = 23.01f * REG_TO_RADIN;
+    leg[id].const_param.start_Alpha = 60.0f * CHANGE_TO_RADIAN;
     leg[id].const_param.start_motor_Alpha = 0.5963;
 
     leg[id].const_param.motor_Beta_id = 1;
-    leg[id].const_param.motor_Beta_dir = -1;
-    leg[id].const_param.start_Beta = -63.59f * REG_TO_RADIN;
+    leg[id].const_param.motor_Beta_dir = 1;
+    leg[id].const_param.start_Beta = -120.0f * CHANGE_TO_RADIAN;
     leg[id].const_param.start_motor_Beta = 0.0851;
 
     // 腿3
-    id = 3;
+    id = Leg_Front_Left;
     leg[id].const_param.motor_Alpha_id = 0;
     leg[id].const_param.motor_Alpha_dir = 1;
-    leg[id].const_param.start_Alpha = 23.01f * REG_TO_RADIN;
+    leg[id].const_param.start_Alpha = 60.0f * CHANGE_TO_RADIAN;
     leg[id].const_param.start_motor_Alpha = 0.2546;
 
     leg[id].const_param.motor_Beta_id = 1;
-    leg[id].const_param.motor_Beta_dir = -1;
-    leg[id].const_param.start_Beta = -63.59f * REG_TO_RADIN;
+    leg[id].const_param.motor_Beta_dir = 1;
+    leg[id].const_param.start_Beta = -120.0f * CHANGE_TO_RADIAN;
     leg[id].const_param.start_motor_Beta = 0.0902;
 
     for (int i = 0; i < 4; i++)

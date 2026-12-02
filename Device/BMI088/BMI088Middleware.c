@@ -156,3 +156,8 @@ uint8_t BMI088_read_write_byte(uint8_t txdata)
     return rx_data;
 }
 
+bool BMI088_SPI_Transfer(uint8_t *tx, uint8_t *rx, uint16_t length)
+{
+    return HAL_SPI_TransmitReceive(&BMI088_USING_SPI_UNIT, tx, rx, length, 2U) == HAL_OK;
+}
+

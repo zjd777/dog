@@ -18,6 +18,13 @@ extern "C" {
 /* 输出单位为度：ZYX 欧拉角，Pitch 为 [-90, 90]，Yaw 为连续相对角。 */
 extern float imu_angle[3];
 
+/* 启动时机身须静止，在电机使能前调用。 */
+bool IMU_Init(void);
+void IMU_Update(void);
+
+/* IMU_Update 首次成功解算且姿态尚未过期时返回 true。 */
+bool IMU_IsAttitudeFresh(void);
+
 /**
 ************************************************************************
 * @brief:      imu_data_process - 将 BMI088 的一组角速度、加速度转换为姿态角

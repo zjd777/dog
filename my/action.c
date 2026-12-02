@@ -90,7 +90,7 @@ void Stand_Up(float t, float tm, float *h)
     {
         if (t <= tm)
         {
-            // line这个函数以腿0、1坐标系为标准,所以右侧两只腿x方向要取反
+            // 旧动作参数以腿0、1为基准，腿2、3对应本机左侧。
             if (Get_Now_Ctrl_State() == Force_Ctrl) // 力控
             {
                 line(0, Action_Param.Init_Pos[0].x, Action_Param.Init_Pos[0].z, 0, h[0], tm, t, &Action_Param.VMC_Swing_Stand[0]);
@@ -136,7 +136,7 @@ void Squat_Down(float t, float tm, float *x, float *z)
     {
         if (t <= tm)
         {
-            // line这个函数以腿0、1坐标系为标准,所以右侧两只腿x方向要取反
+            // 旧动作参数以腿0、1为基准，腿2、3对应本机左侧。
             if (Get_Now_Ctrl_State() == Force_Ctrl) // 力控
             {
                 line(0, Action_Param.Init_Pos[0].x, Action_Param.Init_Pos[0].z, x[0], z[0], tm, t, &Action_Param.VMC_Swing_Squat[0]);

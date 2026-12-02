@@ -26,7 +26,6 @@
 
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
-#include "BMI088driver.h"
 #include "control_task.h"
 #include "motor_task.h"
 #include "dog.h"
@@ -102,7 +101,8 @@ int main(void)
   MX_USART1_UART_Init();
   MX_TIM3_Init();
   /* USER CODE BEGIN 2 */
-  if (control_task_init() == 0U)
+  // 单腿测试使用机身坐标，启动时不依赖 IMU 校准。
+  if (control_task_init(false) == 0U)
   {
     Error_Handler();
   }
@@ -131,8 +131,7 @@ int main(void)
   while (1)
   {
     /* USER CODE END WHILE */
-    // Get_Now_Pos_Spd(0);
-    // HAL_Delay(10);
+
     /* USER CODE BEGIN 3 */
     control_task ();
   }

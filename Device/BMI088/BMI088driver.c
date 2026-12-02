@@ -329,6 +329,49 @@ void BMI088_read(float gyro[3], float accel[3], float *temperate)
     *temperate = bmi088_raw_temp * BMI088_TEMP_FACTOR + BMI088_TEMP_OFFSET;
 }
 
+bool BMI088_TryReadNewGyro(float gyro[3])
+{
+    /* 初始化把 INT3 配成低有效的陀螺仪数据就绪输出。 */
+    if (HAL_GPIO_ReadPin(GYRO_INT_GPIO_Port, GYRO_INT_Pin) != GPIO_PIN_RESET)
+        return false;
+
+    uint8_t tx[9] = {BMI088_GYRO_CHIP_ID | 0x80U};
+    uint8_t rx[sizeof(tx)];
+    BMI088_GYRO_NS_L();
+    const bool ok = BMI088_SPI_Transfer(tx, rx, sizeof(tx));
+    BMI088_GYRO_NS_H();
+    if (!ok || rx[1] != BMI088_GYRO_CHIP_ID_VALUE)
+        return false;
+
+    for (uint8_t axis = 0U; axis < 3U; ++axis)
+    {
+        const uint8_t offset = 3U + 2U * axis;
+        const int16_t raw = (int16_t)((rx[offset + 1U] << 8) | rx[offset]);
+        gyro[axis] = raw * BMI088_GYRO_SEN;
+    }
+    return true;
+}
+
+bool BMI088_ReadAccel(float accel[3])
+{
+    /* 加速度计 SPI 地址后的第一个返回字节是空字节。 */
+    uint8_t tx[8] = {BMI088_ACCEL_XOUT_L | 0x80U};
+    uint8_t rx[sizeof(tx)];
+    BMI088_ACCEL_NS_L();
+    const bool ok = BMI088_SPI_Transfer(tx, rx, sizeof(tx));
+    BMI088_ACCEL_NS_H();
+    if (!ok)
+        return false;
+
+    for (uint8_t axis = 0U; axis < 3U; ++axis)
+    {
+        const uint8_t offset = 2U + 2U * axis;
+        const int16_t raw = (int16_t)((rx[offset + 1U] << 8) | rx[offset]);
+        accel[axis] = raw * BMI088_ACCEL_SEN;
+    }
+    return true;
+}
+
 #if defined(BMI088_USE_SPI)
 /**
 ************************************************************************

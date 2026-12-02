@@ -1,7 +1,7 @@
 /*
  * 文件：DM02_control-main/dm02_motor/User_File/task/motor_task.cpp
  * 作用：宇树电机任务，保留原有 RS485 接收、初始化及周期发送。
- * 用途：USART2 对应 ID0~3，USART3 对应 ID4~7；初始化并周期发送已接入电机。
+ * 用途：USART2 连接前腿（腿0、3），USART3 连接后腿（腿1、2）。
  * 依赖：motor_task.h、motor_YS.h、crc_ccitt.h、tim.h。
  * 接口：motor[] 统一保存上层目标和反馈，在本任务边界换算力矩与增益。
  * 编码：UTF-8。
@@ -22,8 +22,12 @@ Class_Motor_YS motor_YS[8];
 Motor_Control motor[MOTOR_COUNT] = {};
 // motor_control_text使用的测试槽：0为髋电机，1为膝电机。
 static constexpr float motor_ys_gear_ratio = 6.33f;
+
+static constexpr uint8_t single_leg_id = Leg_Rear_Left;
+static constexpr uint8_t single_leg_hip_id = 2U * single_leg_id;
+static constexpr uint8_t single_leg_knee_id = single_leg_hip_id + 1U;
 // 这里只列实际接入的ID；扩展电机时，初始化与轮发共用这份列表。
-static constexpr uint8_t active_motor_ids[] = {0U, 1U};
+static constexpr uint8_t active_motor_ids[] = {single_leg_hip_id, single_leg_knee_id};
 static constexpr uint8_t active_motor_count = sizeof(active_motor_ids) / sizeof(active_motor_ids[0]);
 
 void motor_YS_Data_send(Class_Motor_YS *__motor_YS, const Motor_Control *data);
@@ -38,79 +42,28 @@ void Set_All_Motor_Param(const Pos_motor *param)
     }
 }
 
-
-/**
- * @brief 串口2的回调函数
- * @param Header 串口指针
- * @param *Buffer 串口收数据数组
- * @return void
- */
-void USART2_RxHandler(UART_HandleTypeDef *Header, uint8_t *Buffer){
-    if (Buffer[0] != 0xFD || Buffer[1] != 0xEE)
-        return;
-    uint16_t crc = crc_ccitt(Buffer,RS485_recv_Data_N-2);
-    if((Buffer[14] != (crc&0xFF)) || (Buffer[15] != ((crc>>8) & 0xFF))){
-        return;
-    }
-    uint8_t User_Rx_usart_id = Buffer[2]&0xF;
-    switch (User_Rx_usart_id )
-    {
-    case  0:
-        motor_YS[0].UART_recv(Buffer);
-	    motor_YS_Data_recv(&motor_YS[0], &motor[0]);
-    break;
-    case  1:
-        motor_YS[1].UART_recv(Buffer);
-	    motor_YS_Data_recv(&motor_YS[1], &motor[1]);
-    break;
-    case  2:
-        motor_YS[2].UART_recv(Buffer);
-	    motor_YS_Data_recv(&motor_YS[2], &motor[2]);
-    break;
-    case  3:
-        motor_YS[3].UART_recv(Buffer);
-	    motor_YS_Data_recv(&motor_YS[3], &motor[3]);
-    break;       
-    default:
-        break;
-    }
+//AI修改的代码，实现了u2控制0 3 u3控制1 2
+static UART_HandleTypeDef *motor_uart(uint8_t motor_id)
+{
+    const uint8_t leg_id = motor_id / 2U;
+    return (leg_id == Leg_Front_Right || leg_id == Leg_Front_Left) ? &huart2 : &huart3;
 }
+//uart2 3的回调函数
+static void motor_rx_handler(UART_HandleTypeDef *uart, uint8_t *frame)
+{
+    if (frame[0] != 0xFD || frame[1] != 0xEE)
+        return;
 
-/**
- * @brief 串口3的回调函数
- * @param Header 串口指针
- * @param *Buffer 串口收数据数组
- * @return void
- */
-void USART3_RxHandler(UART_HandleTypeDef *Header, uint8_t *Buffer){
-    if (Buffer[0] != 0xFD || Buffer[1] != 0xEE)
+    const uint16_t crc = crc_ccitt(frame, RS485_recv_Data_N - 2U);
+    if (frame[14] != (crc & 0xFFU) || frame[15] != (crc >> 8))
         return;
-    uint16_t crc = crc_ccitt(Buffer,RS485_recv_Data_N-2);
-    if((Buffer[14] != (crc&0xFF)) || (Buffer[15] != ((crc>>8) & 0xFF))){
+
+    const uint8_t id = frame[2] & 0x0FU;
+    if (id >= MOTOR_COUNT || motor_uart(id) != uart)
         return;
-    }
-    uint8_t User_Rx_usart_id = Buffer[2]&0xF;
-    switch (User_Rx_usart_id )
-    {
-    case  4:
-        motor_YS[4].UART_recv(Buffer);
-	    motor_YS_Data_recv(&motor_YS[4], &motor[4]);
-    break;    
-       case  5:
-        motor_YS[5].UART_recv(Buffer);
-	    motor_YS_Data_recv(&motor_YS[5], &motor[5]);
-    break;
-        case  6:
-        motor_YS[6].UART_recv(Buffer);
-	    motor_YS_Data_recv(&motor_YS[6], &motor[6]);
-    break;
-        case  7:
-        motor_YS[7].UART_recv(Buffer);
-	    motor_YS_Data_recv(&motor_YS[7], &motor[7]);
-    break;
-    default:
-        break;
-    }
+
+    motor_YS[id].UART_recv(frame);
+    motor_YS_Data_recv(&motor_YS[id], &motor[id]);
 }
 
 /**
@@ -210,14 +163,13 @@ void motor_YS_Data_send(Class_Motor_YS *__motor_YS, const Motor_Control *data){
 // void motor_task_init(){
 uint8_t motor_task_init(void)
 {
-    USART_RX485_init(&huart2, USART2_RxHandler);
-    USART_RX485_init(&huart3, USART3_RxHandler);
+    USART_RX485_init(&huart2, motor_rx_handler);
+    USART_RX485_init(&huart3, motor_rx_handler);
 
     for (uint8_t index = 0U; index < active_motor_count; ++index)
     {
         const uint8_t id = active_motor_ids[index];
-        UART_HandleTypeDef *uart = id < 4U ? &huart2 : &huart3;
-        if (!motor_YS_Init(uart, &motor_YS[id], id, &motor[id]))
+        if (!motor_YS_Init(motor_uart(id), &motor_YS[id], id, &motor[id]))
             return 0U;
     }
 
@@ -332,15 +284,15 @@ void single_leg_test(void)
         return;
     last_update_tick = now;
 
-    LEG *test_leg = &leg[0];
+    LEG *test_leg = &leg[single_leg_id];
     Param *param = &test_leg->const_param;
     if (!initialized)
     {
         // 每次上电或复位前，必须人工对齐髋+60°、相对膝-120°的机械标记。
-        param->start_motor_Alpha = motor[0].measure.Pos;
-        param->start_motor_Beta = motor[1].measure.Pos;
+        param->start_motor_Alpha = motor[single_leg_hip_id].measure.Pos;
+        param->start_motor_Beta = motor[single_leg_knee_id].measure.Pos;
     }
-    Get_Now_Pos_Spd(0);
+    Get_Now_Pos_Spd(single_leg_id);
 
     if (!initialized)
     {
@@ -358,7 +310,7 @@ void single_leg_test(void)
             fabsf(param->start_motor_Beta - boot_motor.Pos.Beta));
         // 三次平滑插值的峰值速度是平均速度的1.5倍。
         return_seconds = fmaxf(4.0f, 1.5f * distance / return_max_speed);
-        for (uint8_t id = 0U; id < 2U; ++id)
+        for (uint8_t id = single_leg_hip_id; id <= single_leg_knee_id; ++id)
         {
             motor[id].K_p = 0.0f;
             motor[id].K_w = 0.0f;

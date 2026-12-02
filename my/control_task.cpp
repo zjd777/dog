@@ -23,6 +23,8 @@
  */
  
 bool control_system_init_bl;
+static bool imu_enabled;
+
 void Task1ms_Callback(){
 	
 	if(control_system_init_bl)motor_task();
@@ -44,16 +46,23 @@ void Task25ns_Callback (){
 
 /**
  * @brief 控制任务的初始化
- * @return 1：电机初始化成功并启动周期发送；0：电机初始化失败。
+ * @param enable_imu 启用时先完成 IMU 静止校准，再初始化电机。
+ * @return 1：初始化完成并启动周期发送；0：初始化失败。
  */
-uint8_t control_task_init(void){
+uint8_t control_task_init(bool enable_imu)
+{
     control_system_init_bl = 0;
-	remote_control_init();
-	if(motor_task_init()==0u)
+
+    if (enable_imu && !IMU_Init())
         return 0U;
-   HAL_TIM_Base_Start_IT(&htim8);
-   control_system_init_bl=1;
-   return 1U;
+
+    remote_control_init();
+    if (motor_task_init() == 0U)
+        return 0U;
+    imu_enabled = enable_imu;
+    HAL_TIM_Base_Start_IT(&htim8);
+    control_system_init_bl = 1;
+    return 1U;
 }
 
 
@@ -61,8 +70,12 @@ uint8_t control_task_init(void){
  * @brief 控制任务
  * @return void
  */
-void control_task (){
-	SBUS_Handle();
+void control_task()
+{
+    if (imu_enabled)
+        IMU_Update();
+
+    SBUS_Handle();
     single_leg_test();
     // GamePad_Control_Obs();
 }

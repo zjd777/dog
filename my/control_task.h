@@ -12,6 +12,7 @@
 #define CONTROL_TASK_H
 
 #include <stdint.h>
+#include <stdbool.h>
 
 #ifdef __cplusplus
 
@@ -19,7 +20,7 @@ extern "C"
 {
 #endif
 	
-uint8_t control_task_init(void);
+uint8_t control_task_init(bool enable_imu);
 void control_task ();
 #ifdef __cplusplus
 };

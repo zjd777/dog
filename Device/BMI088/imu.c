@@ -1,4 +1,5 @@
 #include "imu.h"
+#include "BMI088driver.h"
 #include <math.h>
 
 float imu_angle[3];
@@ -8,12 +9,102 @@ static float last_yaw_deg;
 static bool attitude_initialized;
 static const float rad_to_deg = 57.2957795131f;
 static const float correction_gain = 2.0f;
+static const uint32_t sample_period_ms = 2U;
+static const uint32_t attitude_timeout_ms = 20U;
+static float gyro_bias[3];
+static uint32_t last_gyro_ms;
+static uint32_t last_integration_ms;
+static volatile uint32_t last_attitude_ms;
+static volatile bool attitude_sample_ready;
 
 static bool normalize_sample(const float gyro[3], const float accel[3],
                              float dt_s, float unit_accel[3]);
 static void initialize_attitude(const float accel[3]);
 static void integrate_attitude(const float gyro[3], const float accel[3], float dt_s);
 static void update_angles(void);
+
+static bool read_periodic_gyro(uint32_t now, float gyro[3])
+{
+    if (now - last_gyro_ms < sample_period_ms || !BMI088_TryReadNewGyro(gyro))
+        return false;
+
+    last_gyro_ms = now;
+    return true;
+}
+
+static bool calibrate_gyro_bias(void)
+{
+    const uint32_t sample_count = 1000U;
+    const uint32_t timeout_ms = 3000U;
+    const uint32_t start = HAL_GetTick();
+    float sum[3] = {0.0f, 0.0f, 0.0f};
+    uint32_t count = 0U;
+
+    while (count < sample_count)
+    {
+        const uint32_t now = HAL_GetTick();
+        if (now - start >= timeout_ms)
+            return false;
+
+        float gyro[3];
+        if (read_periodic_gyro(now, gyro))
+        {
+            for (uint8_t axis = 0U; axis < 3U; ++axis)
+                sum[axis] += gyro[axis];
+            ++count;
+        }
+    }
+
+    for (uint8_t axis = 0U; axis < 3U; ++axis)
+        gyro_bias[axis] = sum[axis] / (float)sample_count;
+
+    last_integration_ms = last_gyro_ms;
+    return true;
+}
+
+bool IMU_Init(void)
+{
+    if (BMI088_init() != BMI088_NO_ERROR)
+        return false;
+
+    return calibrate_gyro_bias();
+}
+
+void IMU_Update(void)
+{
+    const uint32_t now = HAL_GetTick();
+    float gyro[3];
+    float accel[3];
+    if (!read_periodic_gyro(now, gyro) || !BMI088_ReadAccel(accel))
+        return;
+
+    /* 安装已确认传感器 +X/+Y/+Z 分别对应机身前/左/上。 */
+    for (uint8_t axis = 0U; axis < 3U; ++axis)
+        gyro[axis] -= gyro_bias[axis];
+
+    const uint32_t elapsed_ms = now - last_integration_ms;
+    const float dt_s = elapsed_ms * 0.001f;
+    if (attitude_initialized && elapsed_ms >= attitude_timeout_ms)
+    {
+        /* 断读后的首帧只重建积分时间，姿态继续保持过期。 */
+        float unit_accel[3];
+        if (normalize_sample(gyro, accel, dt_s, unit_accel))
+            last_integration_ms = now;
+        return;
+    }
+
+    if (imu_data_process(gyro, accel, dt_s))
+    {
+        last_integration_ms = now;
+        last_attitude_ms = now;
+        attitude_sample_ready = true;
+    }
+}
+
+bool IMU_IsAttitudeFresh(void)
+{
+    return attitude_sample_ready && HAL_GetTick() - last_attitude_ms < attitude_timeout_ms;
+}
 
 /**
 ************************************************************************

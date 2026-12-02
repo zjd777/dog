@@ -24,6 +24,15 @@
 #define CHANGE_TO_RADIAN (0.01745329251994f)
 #define PI 3.14159265f
 
+// 以机器狗自身朝前为准。腿号同时决定髋、膝电机 ID（2 * 腿号及其后一号）。
+typedef enum
+{
+    Leg_Front_Right = 0,
+    Leg_Rear_Right  = 1,
+    Leg_Rear_Left   = 2,
+    Leg_Front_Left  = 3
+} LegId;
+
 typedef struct
 {
     float x;

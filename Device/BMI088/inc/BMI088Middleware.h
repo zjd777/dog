@@ -10,6 +10,7 @@
 #define BMI088MIDDLEWARE_H
 
 #include "stdint.h"
+#include <stdbool.h>
 
 #define BMI088_USE_SPI
 //#define BMI088_USE_IIC
@@ -27,6 +28,7 @@ extern void BMI088_GYRO_NS_L(void);
 extern void BMI088_GYRO_NS_H(void);
 
 extern uint8_t BMI088_read_write_byte(uint8_t reg);
+bool BMI088_SPI_Transfer(uint8_t *tx, uint8_t *rx, uint16_t length);
 
 #elif defined(BMI088_USE_IIC)
 
