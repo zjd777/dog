@@ -23,7 +23,7 @@ Motor_Control motor[MOTOR_COUNT] = {};
 // motor_control_text使用的测试槽：0为髋电机，1为膝电机。
 static constexpr float motor_ys_gear_ratio = 6.33f;
 
-static constexpr uint8_t single_leg_id = Leg_Rear_Left;
+static constexpr uint8_t single_leg_id = 2;
 static constexpr uint8_t single_leg_hip_id = 2U * single_leg_id;
 static constexpr uint8_t single_leg_knee_id = single_leg_hip_id + 1U;
 // 这里只列实际接入的ID；扩展电机时，初始化与轮发共用这份列表。
@@ -191,7 +191,7 @@ void motor_task(){
     motor_YS[id].UART_send();
     index++;
 }
-//电机转动测试
+//电机转动测试 ai写的
 void motor_test(void)
 {
     extern bool control_system_init_bl;
@@ -251,23 +251,25 @@ void motor_test(void)
     }
 }
 
-//测试代码，可以删除
+//测试代码，可以删除 ai写的
 Single_Leg_Stage single_leg_stage = Single_Leg_Return;
 Single_Leg_Debug single_leg_debug = {};
 
 void single_leg_test(void)
 {
-    const float torque_limit[2] = {1.5f, 2.5f};//轴 N·m，沿用当前遥控测试限幅。
+    const float torque_limit[2] = {5.5f, 8.5f};//轴 N·m，沿用当前遥控测试限幅。
     const float return_kp = 20.0f; // 输出轴 N·m/rad
     const float return_kd = 0.4f;  // 输出轴 N·m/(rad/s)
     const float return_max_speed = 0.3f; // 输出轴 rad/s
     const float foot_kp = 150.0f;       // N/m
     const float foot_kd = 5.0f;         // N·s/m
-    const float step_length = 0.080f;
-    const float step_height = 0.020f;
+    //前几距离
+    const float step_length = 0.160f;
+    //高度
+    const float step_height = 0.15f;
     const float prepare_seconds = 2.0f;
     const float stance_seconds = 2.0f;
-    const float swing_seconds = 2.0f;
+    const float swing_seconds = 4.0f;
 
     static bool initialized = false;
     static uint32_t last_update_tick = 0U;
@@ -428,7 +430,7 @@ void single_leg_test(void)
     test_leg->Motor_Torque.Beta = fmaxf(-torque_limit[1], fminf(torque_limit[1], test_leg->Motor_Torque.Beta));
     Set_Motor_Target_Torque(test_leg);
 }
-//遥控的测试
+//遥控的测试 AI写的
 void motor_control_text()
 {
     static uint32_t last_update_tick = 0U;

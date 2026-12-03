@@ -28,7 +28,7 @@ USART_Callback Usart5_Callback_Function;
 USART_Callback Usart7_Callback_Function;
 USART_Callback Usart10_Callback_Function;
 
- bool SBUS_RX_init_bl;
+bool SBUS_RX_init_bl;
 
 //把数据放在0x24000000之后因为DMA原因
 __attribute__((section (".AXI_SRAM"))) static uint8_t Usart1_recv_Data[USART1_recv_Data_N];
