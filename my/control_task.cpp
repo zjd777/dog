@@ -76,7 +76,7 @@ void control_task()
         IMU_Update();
 
     SBUS_Handle();
-    single_leg_test();
+    single_leg_remote_test();
     // GamePad_Control_Obs();
 }
 

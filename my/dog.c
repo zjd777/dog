@@ -518,7 +518,7 @@ void leg_init() // 更换电机只需改此部分
     //只是告了，对应关系
     id = Leg_Front_Right;
     leg[id].const_param.motor_Alpha_id = 0;
-    leg[id].const_param.motor_Alpha_dir = 1;   //方向
+    leg[id].const_param.motor_Alpha_dir = 1;   //方向 1 正 ，0 不输出力矩 -1反
     leg[id].const_param.start_Alpha = 60.0f * CHANGE_TO_RADIAN;
     leg[id].const_param.start_motor_Alpha = 0.0717615187f;   // 此姿态下ID0的反馈位置
 
@@ -542,24 +542,24 @@ void leg_init() // 更换电机只需改此部分
     // 腿2
     id = Leg_Rear_Left;
     leg[id].const_param.motor_Alpha_id = 0;
-    leg[id].const_param.motor_Alpha_dir = 1;
+    leg[id].const_param.motor_Alpha_dir = -1;
     leg[id].const_param.start_Alpha = 60.0f * CHANGE_TO_RADIAN;
     leg[id].const_param.start_motor_Alpha = 0.5963;
 
     leg[id].const_param.motor_Beta_id = 1;
-    leg[id].const_param.motor_Beta_dir = 1;
+    leg[id].const_param.motor_Beta_dir = -1;
     leg[id].const_param.start_Beta = -120.0f * CHANGE_TO_RADIAN;
     leg[id].const_param.start_motor_Beta = 0.0851;
 
     // 腿3
     id = Leg_Front_Left;
     leg[id].const_param.motor_Alpha_id = 0;
-    leg[id].const_param.motor_Alpha_dir = 1;
+    leg[id].const_param.motor_Alpha_dir = -1;
     leg[id].const_param.start_Alpha = 60.0f * CHANGE_TO_RADIAN;
     leg[id].const_param.start_motor_Alpha = 0.2546;
 
     leg[id].const_param.motor_Beta_id = 1;
-    leg[id].const_param.motor_Beta_dir = 1;
+    leg[id].const_param.motor_Beta_dir = -1;
     leg[id].const_param.start_Beta = -120.0f * CHANGE_TO_RADIAN;
     leg[id].const_param.start_motor_Beta = 0.0902;
 

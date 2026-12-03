@@ -22,14 +22,15 @@ Class_Motor_YS motor_YS[8];
 Motor_Control motor[MOTOR_COUNT] = {};
 // motor_control_text使用的测试槽：0为髋电机，1为膝电机。
 static constexpr float motor_ys_gear_ratio = 6.33f;
-
-static constexpr uint8_t single_leg_id = 2;
+/////测试的参数
+static constexpr uint8_t single_leg_id = 3;     //测试的腿的id
 static constexpr uint8_t single_leg_hip_id = 2U * single_leg_id;
 static constexpr uint8_t single_leg_knee_id = single_leg_hip_id + 1U;
 // 这里只列实际接入的ID；扩展电机时，初始化与轮发共用这份列表。
 static constexpr uint8_t active_motor_ids[] = {single_leg_hip_id, single_leg_knee_id};
 static constexpr uint8_t active_motor_count = sizeof(active_motor_ids) / sizeof(active_motor_ids[0]);
-
+static volatile uint32_t motor_feedback_tick[MOTOR_COUNT];
+//////////
 void motor_YS_Data_send(Class_Motor_YS *__motor_YS, const Motor_Control *data);
 void motor_YS_Data_recv(Class_Motor_YS *__motor_YS, Motor_Control *data);
 
@@ -64,6 +65,7 @@ static void motor_rx_handler(UART_HandleTypeDef *uart, uint8_t *frame)
 
     motor_YS[id].UART_recv(frame);
     motor_YS_Data_recv(&motor_YS[id], &motor[id]);
+    motor_feedback_tick[id] = HAL_GetTick();
 }
 
 /**
@@ -191,6 +193,10 @@ void motor_task(){
     motor_YS[id].UART_send();
     index++;
 }
+
+
+///////////////////////////////////////////////////////////////       下面的都是ai写的
+///                                                             删了不影响
 //电机转动测试 ai写的
 void motor_test(void)
 {
@@ -255,21 +261,22 @@ void motor_test(void)
 Single_Leg_Stage single_leg_stage = Single_Leg_Return;
 Single_Leg_Debug single_leg_debug = {};
 
+static constexpr float single_leg_torque_limit[2] = {10.0f, 10.0f};//轴 N·m，沿用当前遥控测试限幅。
+//前几距离
+static constexpr float single_leg_step_length = 0.160f;
+//高度
+static constexpr float single_leg_step_height = 0.15f;
+static constexpr uint32_t single_leg_stance_ms = 2000U;
+static constexpr uint32_t single_leg_swing_ms = 4000U;
+
 void single_leg_test(void)
 {
-    const float torque_limit[2] = {5.5f, 8.5f};//轴 N·m，沿用当前遥控测试限幅。
     const float return_kp = 20.0f; // 输出轴 N·m/rad
     const float return_kd = 0.4f;  // 输出轴 N·m/(rad/s)
     const float return_max_speed = 0.3f; // 输出轴 rad/s
     const float foot_kp = 150.0f;       // N/m
     const float foot_kd = 5.0f;         // N·s/m
-    //前几距离
-    const float step_length = 0.160f;
-    //高度
-    const float step_height = 0.15f;
     const float prepare_seconds = 2.0f;
-    const float stance_seconds = 2.0f;
-    const float swing_seconds = 4.0f;
 
     static bool initialized = false;
     static uint32_t last_update_tick = 0U;
@@ -376,11 +383,11 @@ void single_leg_test(void)
     }
     else
     {
-        const float front_x = reference_foot.p.x + step_length * 0.5f;
-        const float rear_x = reference_foot.p.x - step_length * 0.5f;
+        const float front_x = reference_foot.p.x + single_leg_step_length * 0.5f;
+        const float rear_x = reference_foot.p.x - single_leg_step_length * 0.5f;
         const float stance_z = reference_foot.p.z;
         const float duration = single_leg_stage == Single_Leg_Prepare ? prepare_seconds :
-                               single_leg_stage == Single_Leg_Stance ? stance_seconds : swing_seconds;
+                               (single_leg_stage == Single_Leg_Stance ? single_leg_stance_ms : single_leg_swing_ms) * 0.001f;
         const float u = fminf(elapsed / duration, 1.0f);
         const float blend = u * u * (3.0f - 2.0f * u);
         const float blend_speed = 6.0f * u * (1.0f - u) / duration;
@@ -396,18 +403,18 @@ void single_leg_test(void)
         }
         else if (single_leg_stage == Single_Leg_Stance)
         {
-            target->p.x = front_x - blend * step_length;
+            target->p.x = front_x - blend * single_leg_step_length;
             target->p.z = stance_z;
-            target->v.x = -blend_speed * step_length;
+            target->v.x = -blend_speed * single_leg_step_length;
             target->v.z = 0.0f;
         }
         else
         {
             const float lift = sinf(PI * u);
-            target->p.x = rear_x + blend * step_length;
-            target->p.z = stance_z + step_height * lift * lift;
-            target->v.x = blend_speed * step_length;
-            target->v.z = step_height * PI / duration * sinf(2.0f * PI * u);
+            target->p.x = rear_x + blend * single_leg_step_length;
+            target->p.z = stance_z + single_leg_step_height * lift * lift;
+            target->v.x = blend_speed * single_leg_step_length;
+            target->v.z = single_leg_step_height * PI / duration * sinf(2.0f * PI * u);
         }
 
         // 使用足端速度反馈作阻尼，单位不依赖调用周期。
@@ -426,10 +433,188 @@ void single_leg_test(void)
         }
     }
 
-    test_leg->Motor_Torque.Alpha = fmaxf(-torque_limit[0], fminf(torque_limit[0], test_leg->Motor_Torque.Alpha));
-    test_leg->Motor_Torque.Beta = fmaxf(-torque_limit[1], fminf(torque_limit[1], test_leg->Motor_Torque.Beta));
+    test_leg->Motor_Torque.Alpha = fmaxf(-single_leg_torque_limit[0], fminf(single_leg_torque_limit[0], test_leg->Motor_Torque.Alpha));
+    test_leg->Motor_Torque.Beta = fmaxf(-single_leg_torque_limit[1], fminf(single_leg_torque_limit[1], test_leg->Motor_Torque.Beta));
     Set_Motor_Target_Torque(test_leg);
 }
+
+//单腿遥控的测试 AI写的
+static bool single_leg_feedback_ready()
+{
+    const uint32_t feedback_timeout_ms = 50U;
+    for (uint8_t id : active_motor_ids)
+    {
+        const uint32_t last_feedback = motor_feedback_tick[id];
+        if (!motor[id].feedback_valid || motor[id].error != 0U ||
+            HAL_GetTick() - last_feedback >= feedback_timeout_ms)
+            return false;
+    }
+    return true;
+}
+
+static foot single_leg_remote_step(Point start, uint32_t phase_elapsed_ms, bool swing)
+{
+    const uint32_t phase_ms = swing ? single_leg_swing_ms : single_leg_stance_ms;
+    const float duration = phase_ms * 0.001f;
+    const float u = (float)phase_elapsed_ms / phase_ms;
+    const float blend = u * u * (3.0f - 2.0f * u);
+    const float blend_speed = 6.0f * u * (1.0f - u) / duration;
+
+    foot target = {start, {}};
+    target.p.x += single_leg_step_length * (swing ? blend : 1.0f - blend);
+    target.v.x = single_leg_step_length * (swing ? blend_speed : -blend_speed);
+    if (swing)
+    {
+        const float lift = sinf(PI * u);
+        target.p.z += single_leg_step_height * lift * lift;
+        target.v.z = single_leg_step_height * PI / duration * sinf(2.0f * PI * u);
+    }
+    return target;
+}
+
+static Point single_leg_capture_hold(LEG *test_leg)
+{
+    test_leg->Pctrl.Motor_Target = {test_leg->Motor.Pos, {}};
+    return test_leg->Foot.p;
+}
+
+void single_leg_remote_test(void)
+{
+    const uint32_t cycle_ms = single_leg_swing_ms + single_leg_stance_ms;
+    const uint32_t neutral_ms = 150U;
+    const float foot_kp = 100.0f;  // N/m
+    const float foot_kd = 4.0f;   // N·s/m
+    const float return_hip_damping = 1.6f; // 输出轴 N·m/(rad/s)
+    const float hold_kp = 20.0f;          // 输出轴 N·m/rad
+    const float hold_kd = 0.4f;           // 输出轴 N·m/(rad/s)    //保持的力矩
+
+    static bool reference_captured = false;
+    static bool switch_released = false;
+    static uint32_t last_update_tick = 0U;
+    static uint32_t step_start_tick;
+    static uint32_t last_outside_tick;
+    static Point start;
+
+    const uint32_t now = HAL_GetTick();
+    if (now - last_update_tick < 2U)
+        return;
+    last_update_tick = now;
+
+    LEG *test_leg = &leg[single_leg_id];
+    Param *param = &test_leg->const_param;
+    const bool feedback_ready = single_leg_feedback_ready();
+    if (feedback_ready && !reference_captured)
+    {
+        // 上电或复位前须对齐机械标记。重新拨 SWB 不重采机械参考。
+        param->start_motor_Alpha = motor[single_leg_hip_id].measure.Pos;
+        param->start_motor_Beta = motor[single_leg_knee_id].measure.Pos;
+        single_leg_debug.boot_pos[0] = single_leg_debug.reference_pos[0] = param->start_motor_Alpha;
+        single_leg_debug.boot_pos[1] = single_leg_debug.reference_pos[1] = param->start_motor_Beta;
+        for (uint8_t id : active_motor_ids)
+        {
+            motor[id].K_p = 0.0f;
+            motor[id].K_w = 0.0f;
+        }
+        reference_captured = true;
+    }
+
+    const bool ready = feedback_ready && SBUS_IsOnline();
+    const int16_t swb = g_sbus_channels[5];
+    if (!ready || swb != 2000 || !switch_released)
+    {
+        switch_released = ready && swb == 1000;
+        motor[single_leg_hip_id].target.T = 0.0f;
+        motor[single_leg_knee_id].target.T = 0.0f;
+        single_leg_stage = Single_Leg_Disabled;
+        single_leg_debug.stage_elapsed_ms = 0U;
+        single_leg_debug.settled_ms = 0U;
+        return;
+    }
+
+    Get_Now_Pos_Spd(single_leg_id);
+    if (single_leg_stage == Single_Leg_Disabled)
+    {
+        start = single_leg_capture_hold(test_leg);
+        last_outside_tick = now - neutral_ms;
+        single_leg_stage = Single_Leg_Hold;
+    }
+
+    const float stick_x = g_sbus_channels[0] - 1500.0f;
+    const float stick_z = g_sbus_channels[1] - 1500.0f;
+    const bool outside = stick_x * stick_x + stick_z * stick_z >= 200.0f * 200.0f;
+    if (outside)
+        last_outside_tick = now;
+    const uint32_t centered_ms = now - last_outside_tick;
+
+    if (single_leg_stage == Single_Leg_Hold || single_leg_stage == Single_Leg_Settle)
+    {
+        if (outside)
+        {
+            step_start_tick = now;
+            single_leg_stage = Single_Leg_Swing;
+        }
+        else if (centered_ms >= neutral_ms)
+        {
+            single_leg_stage = Single_Leg_Hold;
+        }
+    }
+
+    foot target = {start, {}};
+    uint32_t stage_elapsed_ms = 0U;
+    if (single_leg_stage == Single_Leg_Swing || single_leg_stage == Single_Leg_Stance)
+    {
+        uint32_t elapsed_ms = now - step_start_tick;
+        if (elapsed_ms >= cycle_ms && outside)
+        {
+            step_start_tick = now;
+            elapsed_ms = 0U;
+        }
+
+        if (elapsed_ms < cycle_ms)
+        {
+            const bool swing = elapsed_ms < single_leg_swing_ms;
+            single_leg_stage = swing ? Single_Leg_Swing : Single_Leg_Stance;
+            stage_elapsed_ms = swing ? elapsed_ms : elapsed_ms - single_leg_swing_ms;
+            target = single_leg_remote_step(start, stage_elapsed_ms, swing);
+        }
+        else
+        {
+            // 步末立即锁定实测姿态，回中计时未满时维持该姿态等待确认。
+            start = single_leg_capture_hold(test_leg);
+            target.p = start;
+            single_leg_stage = centered_ms >= neutral_ms ? Single_Leg_Hold : Single_Leg_Settle;
+        }
+    }
+
+    single_leg_debug.update_count++;
+    single_leg_debug.stage_elapsed_ms = stage_elapsed_ms;
+    single_leg_debug.settled_ms = centered_ms < neutral_ms ? centered_ms : neutral_ms;
+    test_leg->Foot_Target = target;
+    if (single_leg_stage == Single_Leg_Hold || single_leg_stage == Single_Leg_Settle)
+    {
+        const Order &hold_pos = test_leg->Pctrl.Motor_Target.Pos;
+        test_leg->VMC_Output_Force = {};
+        test_leg->Motor_Torque.Alpha = hold_kp * (hold_pos.Alpha - test_leg->Motor.Pos.Alpha) -
+                                     hold_kd * test_leg->Motor.Spd.Alpha;
+        test_leg->Motor_Torque.Beta = hold_kp * (hold_pos.Beta - test_leg->Motor.Pos.Beta) -
+                                    hold_kd * test_leg->Motor.Spd.Beta;
+    }
+    else
+    {
+        test_leg->VMC_Output_Force = {
+            foot_kp * (target.p.x - test_leg->Foot.p.x) + foot_kd * (target.v.x - test_leg->Foot.v.x),
+            0.0f,
+            foot_kp * (target.p.z - test_leg->Foot.p.z) + foot_kd * (target.v.z - test_leg->Foot.v.z),
+        };
+        VMC_Jacobi_Matrix(test_leg, param, &test_leg->VMC_Output_Force, &test_leg->Motor_Torque);
+        if (single_leg_stage == Single_Leg_Stance)
+            test_leg->Motor_Torque.Alpha -= return_hip_damping * test_leg->Motor.Spd.Alpha;
+    }
+    test_leg->Motor_Torque.Alpha = fmaxf(-single_leg_torque_limit[0], fminf(single_leg_torque_limit[0], test_leg->Motor_Torque.Alpha));
+    test_leg->Motor_Torque.Beta = fmaxf(-single_leg_torque_limit[1], fminf(single_leg_torque_limit[1], test_leg->Motor_Torque.Beta));
+    Set_Motor_Target_Torque(test_leg);
+}
+
 //遥控的测试 AI写的
 void motor_control_text()
 {
@@ -476,5 +661,5 @@ void motor_control_text()
         motor[id].target.T = torque;
     }
 }
-
+/////////////////////////////////////////////////////////////////////////////////////////////
 

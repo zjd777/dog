@@ -66,6 +66,8 @@ typedef enum
     Single_Leg_Prepare,
     Single_Leg_Stance,
     Single_Leg_Swing,
+    Single_Leg_Disabled,
+    Single_Leg_Settle,
 } Single_Leg_Stage;
 
 extern Single_Leg_Stage single_leg_stage;
@@ -94,6 +96,7 @@ void motor_task();
 void motor_test(void);
 void motor_control_text();
 void single_leg_test(void);
+void single_leg_remote_test(void);
 #ifdef __cplusplus
 };
 
