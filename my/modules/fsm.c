@@ -40,6 +40,17 @@ FSM_State StateMap[] =
 
 FSM_State *pCurrentState = &StateMap[Start]; // 一个存储当前状态的指针,可以随时切换
 
+// [Codex 修改] 遥控或电机反馈失效后撤销动作请求，回到上电等待。
+void ResetDogFSM(void)
+{
+    pCurrentState = &StateMap[Start];
+    pCurrentState->now_state = Start;
+    pCurrentState->next_state = Start;
+    pCurrentState->last_state = Start;
+    pCurrentState->change_able = ENABLE;
+    pCurrentState->execute_able = DISABLE;
+}
+
 // 提交目标状态并置位切换请求；本函数不立即切换，实际切换由 DogFSM 周期执行。
 //切换状态的请求函数，x 是要切换的状态
 //切换的顺序是提出 请求，允许请求，再切换

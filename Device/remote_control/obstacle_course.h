@@ -20,7 +20,7 @@
 extern "C"{
 #endif
 
-void GamePad_Control_Obs(void);
+// void GamePad_Control_Obs(void); // 旧档位，当前已禁用。
 void GamePad_Control_Country(void);
 
 #ifdef __cplusplus

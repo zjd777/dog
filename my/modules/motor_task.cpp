@@ -26,9 +26,7 @@ static constexpr float motor_ys_gear_ratio = 6.33f;
 static constexpr uint8_t single_leg_id = 3;     //测试的腿的id
 static constexpr uint8_t single_leg_hip_id = 2U * single_leg_id;
 static constexpr uint8_t single_leg_knee_id = single_leg_hip_id + 1U;
-// 这里只列实际接入的ID；扩展电机时，初始化与轮发共用这份列表。
-static constexpr uint8_t active_motor_ids[] = {single_leg_hip_id, single_leg_knee_id};
-static constexpr uint8_t active_motor_count = sizeof(active_motor_ids) / sizeof(active_motor_ids[0]);
+static constexpr uint8_t single_leg_motor_ids[] = {single_leg_hip_id, single_leg_knee_id};
 static volatile uint32_t motor_feedback_tick[MOTOR_COUNT];
 //////////
 void motor_YS_Data_send(Class_Motor_YS *__motor_YS, const Motor_Control *data);
@@ -168,9 +166,9 @@ uint8_t motor_task_init(void)
     USART_RX485_init(&huart2, motor_rx_handler);
     USART_RX485_init(&huart3, motor_rx_handler);
 
-    for (uint8_t index = 0U; index < active_motor_count; ++index)
+    // [Codex 修改] 默认等待 ID0～7 的首帧反馈，轮发也使用相同的 ID 范围。
+    for (uint8_t id = 0U; id < MOTOR_COUNT; ++id)
     {
-        const uint8_t id = active_motor_ids[index];
         if (!motor_YS_Init(motor_uart(id), &motor_YS[id], id, &motor[id]))
             return 0U;
     }
@@ -184,14 +182,14 @@ uint8_t motor_task_init(void)
  */
  //在这里面把数据处理好之后发给电机,再中断里被调用
 void motor_task(){
-    static uint8_t index = 0U;
-    if (index == active_motor_count)
-        index = 0U;
+    // [Codex 修改] 每个 TIM8 节拍发送一台，按 ID0～7 轮转。
+    static uint8_t id = 0U;
+    if (id == MOTOR_COUNT)
+        id = 0U;
 
-    const uint8_t id = active_motor_ids[index];
     motor_YS_Data_send(&motor_YS[id], &motor[id]);
     motor_YS[id].UART_send();
-    index++;
+    id++;
 }
 
 
@@ -438,18 +436,29 @@ void single_leg_test(void)
     Set_Motor_Target_Torque(test_leg);
 }
 
-//单腿遥控的测试 AI写的
-static bool single_leg_feedback_ready()
+static bool motor_feedback_ready(uint8_t id)
 {
     const uint32_t feedback_timeout_ms = 50U;
-    for (uint8_t id : active_motor_ids)
+    const uint32_t last_feedback = motor_feedback_tick[id];
+    return motor[id].feedback_valid && motor[id].error == 0U &&
+           HAL_GetTick() - last_feedback < feedback_timeout_ms;
+}
+
+bool motor_all_feedback_ready(void)
+{
+    // [Codex 修改] 四足参考采集沿用单腿的反馈有效性、故障码和 50 ms 时限。
+    for (uint8_t id = 0U; id < MOTOR_COUNT; ++id)
     {
-        const uint32_t last_feedback = motor_feedback_tick[id];
-        if (!motor[id].feedback_valid || motor[id].error != 0U ||
-            HAL_GetTick() - last_feedback >= feedback_timeout_ms)
+        if (!motor_feedback_ready(id))
             return false;
     }
     return true;
+}
+
+//单腿遥控的测试 AI写的
+static bool single_leg_feedback_ready()
+{
+    return motor_feedback_ready(single_leg_hip_id) && motor_feedback_ready(single_leg_knee_id);
 }
 
 static foot single_leg_remote_step(Point start, uint32_t phase_elapsed_ms, bool swing)
@@ -502,6 +511,7 @@ void single_leg_remote_test(void)
 
     LEG *test_leg = &leg[single_leg_id];
     Param *param = &test_leg->const_param;
+    // [Codex 修改] 单腿测试只依赖所选两台反馈，也只设置这两台增益。
     const bool feedback_ready = single_leg_feedback_ready();
     if (feedback_ready && !reference_captured)
     {
@@ -510,7 +520,7 @@ void single_leg_remote_test(void)
         param->start_motor_Beta = motor[single_leg_knee_id].measure.Pos;
         single_leg_debug.boot_pos[0] = single_leg_debug.reference_pos[0] = param->start_motor_Alpha;
         single_leg_debug.boot_pos[1] = single_leg_debug.reference_pos[1] = param->start_motor_Beta;
-        for (uint8_t id : active_motor_ids)
+        for (uint8_t id : single_leg_motor_ids)
         {
             motor[id].K_p = 0.0f;
             motor[id].K_w = 0.0f;

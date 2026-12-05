@@ -25,8 +25,13 @@
 #include "pos_ctrl.h"
 
 #define STAND_HEIGHT 0.2f
-#define STEP_LENGTH 0.15f // 步长最多0.15m
-#define STEP_HEIGHT 0.05f
+// [Codex 修改] 直行离线初值。起步时的支撑高度沿用 Keep 的站高。
+#define STEP_LENGTH 0.08f
+#define STEP_HEIGHT 0.015f
+#define LOW_STEP_LENGTH 0.04f
+#define LOW_STEP_HEIGHT 0.005f
+//#define STEP_LENGTH 0.15f
+//#define STEP_HEIGHT 0.05f
 
 GaitParam gait_param = {
     .Leg_State = {Swing, Stance, Swing, Stance}, // 腿的状态
@@ -40,22 +45,23 @@ GaitParam gait_param = {
     .std_step_length = STEP_LENGTH,                                      // 标准步长,方便赋值(m)
 
     .swing_percent = 0.99f, // 摆动相百分比
-    .term = 0.2f,          // 步态周期(s)
+    .term = 2.0f,          // 步态周期(s)
     .t = 0,                // 当前时间
     .last_t = 0,           // 暂存上次的时间,用于支撑摆动腿切换
 
+    // [Codex 修改] 摆动和支撑先沿用起立的足端刚度与速度阻尼，首版直行不叠加支撑前馈。
     .VMC_Swing_Walk = {
-        {1800, 2500, 0.5, 3500, 4000, 0.5, 0, 0},
-        {1800, 2500, 0.5, 3500, 4000, 0.5, 0, 0},
-        {1800, 900,  0.5, 3500, 4000, 0.5, 0, 0},
-        {1800, 2500, 0.5, 3500, 4000, 0.5, 0, 0},
+        {.Kp_x = 100.0f, .Kd_x = 4.0f, .Kp_z = 100.0f, .Kd_z = 4.0f},
+        {.Kp_x = 100.0f, .Kd_x = 4.0f, .Kp_z = 100.0f, .Kd_z = 4.0f},
+        {.Kp_x = 100.0f, .Kd_x = 4.0f, .Kp_z = 100.0f, .Kd_z = 4.0f},
+        {.Kp_x = 100.0f, .Kd_x = 4.0f, .Kp_z = 100.0f, .Kd_z = 4.0f},
     },
 
     .VMC_Stance_Walk = {
-        {3300, 300, 0.5, 6000, 2000, 0.5, 0, 60},
-        {3300, 300, 0.5, 6000, 2000, 0.5, 0, 60},
-        {3300, 300, 0.5, 6000, 2000, 0.5, 0, 60},
-        {3300, 844, 0.5, 6000, 2000, 0.5, 0, 60},
+        {.Kp_x = 100.0f, .Kd_x = 4.0f, .Kp_z = 100.0f, .Kd_z = 4.0f},
+        {.Kp_x = 100.0f, .Kd_x = 4.0f, .Kp_z = 100.0f, .Kd_z = 4.0f},
+        {.Kp_x = 100.0f, .Kd_x = 4.0f, .Kp_z = 100.0f, .Kd_z = 4.0f},
+        {.Kp_x = 100.0f, .Kd_x = 4.0f, .Kp_z = 100.0f, .Kd_z = 4.0f},
     },
 
     .VMC_Euler_Walk = {0.0035, 0.000005, 0.5}, //
@@ -208,85 +214,31 @@ void Yaw_Pos_Crol(Euler *Euler, GaitParam *gait_param, float Upper_Limit, float 
 //步态函数，原并联的支撑相，摆动相，贝塞尔曲线
 void gait(uint8_t legid, GaitParam *gait_param, action_param *Action_Param, Euler *Euler_Angle, float t)
 {
-    if (legid <= 3 && legid >= 0) // 严防数组越界
-    {
-        if (gait_param->Leg_State[legid] == Swing)
-        {
-            switch (legid) // 腿2腿3在x方向上取反
-            {
-            case 0:
-                Bezier(legid,
-                       Action_Param->Init_Pos[legid].x, Action_Param->Init_Pos[legid].z,
-                       gait_param->step_length[0] / 2.0f, gait_param->stance_height,
-                       gait_param->step_height,
-                       0, gait_param->stance_height,
-                       0.5f * gait_param->term * gait_param->swing_percent, t, &gait_param->VMC_Swing_Walk[0]);
-                break;
-            case 1:
-                Bezier(legid,
-                       Action_Param->Init_Pos[legid].x, Action_Param->Init_Pos[legid].z,
-                       gait_param->step_length[1] / 2.0f, gait_param->stance_height,
-                       gait_param->step_height,
-                       0, gait_param->stance_height,
-                       0.5f * gait_param->term * gait_param->swing_percent, t - 0.5f * gait_param->term, &gait_param->VMC_Swing_Walk[1]);
-                break;
-            case 2:
-                Bezier(legid,
-                       Action_Param->Init_Pos[legid].x, Action_Param->Init_Pos[legid].z,
-                       -gait_param->step_length[2] / 2.0f, gait_param->stance_height,
-                       gait_param->step_height,
-                       0, gait_param->stance_height,
-                       0.5f * gait_param->term * gait_param->swing_percent, t, &gait_param->VMC_Swing_Walk[2]); // 这里腿2腿3的初始位置必须取反！！！！！
-                break;
-            case 3:
-                Bezier(legid,
-                       Action_Param->Init_Pos[legid].x, Action_Param->Init_Pos[legid].z,
-                       -gait_param->step_length[3] / 2.0f, gait_param->stance_height,
-                       gait_param->step_height,
-                       0, gait_param->stance_height,
-                       0.5f * gait_param->term * gait_param->swing_percent, t - 0.5f * gait_param->term, &gait_param->VMC_Swing_Walk[3]); // 这里腿2腿3的初始位置必须取反！！！！！
-                break;
-            }
-        }
+    // [Codex 修改] 原来的逐腿分支合并为摆动和支撑两段。四腿共用向前为正的 X，按对角组选择相位时间。
+    // 站高是正距离，传给轨迹的支撑面 Z 取负值。
+    if (legid > 3)
+        return;
 
-        else if (gait_param->Leg_State[legid] == Stance)
-        {
-            switch (legid)
-            {
-            case 0:
-                Bezier_Stance(legid,
-                              Action_Param->Init_Pos[legid].x, Action_Param->Init_Pos[legid].z,
-                              -gait_param->step_length[0] / 2.0f, gait_param->stance_height,
-                              -gait_param->step_height_down,
-                              0, gait_param->stance_height,
-                              0.5f * gait_param->term * gait_param->swing_percent, t - 0.5f * gait_param->term, &gait_param->VMC_Stance_Walk[0]);
-                break;
-            case 1:
-                Bezier_Stance(legid,
-                              Action_Param->Init_Pos[legid].x, Action_Param->Init_Pos[legid].z,
-                              -gait_param->step_length[1] / 2.0f, gait_param->stance_height,
-                              -gait_param->step_height_down,
-                              0, gait_param->stance_height,
-                              0.5f * gait_param->term * gait_param->swing_percent, t, &gait_param->VMC_Stance_Walk[1]);
-                break;
-            case 2:
-                Bezier_Stance(legid,
-                              Action_Param->Init_Pos[legid].x, Action_Param->Init_Pos[legid].z,
-                              gait_param->step_length[2] / 2.0f, gait_param->stance_height,
-                              -gait_param->step_height_down,
-                              0, gait_param->stance_height,
-                              0.5f * gait_param->term * gait_param->swing_percent, t - 0.5f * gait_param->term, &gait_param->VMC_Stance_Walk[2]);
-                break;
-            case 3:
-                Bezier_Stance(legid,
-                              Action_Param->Init_Pos[legid].x, Action_Param->Init_Pos[legid].z,
-                              gait_param->step_length[3] / 2.0f, gait_param->stance_height,
-                              -gait_param->step_height_down,
-                              0, gait_param->stance_height,
-                              0.5f * gait_param->term * gait_param->swing_percent, t, &gait_param->VMC_Stance_Walk[3]);
-                break;
-            }
-        }
+    const Point start = Action_Param->Init_Pos[legid];
+    const float half_step = gait_param->step_length[legid] * 0.5f;
+    const float ground_z = -gait_param->stance_height;
+    const float half_cycle = 0.5f * gait_param->term;
+    const float duration = half_cycle * gait_param->swing_percent;
+    const bool first_pair = legid == Leg_Front_Right || legid == Leg_Rear_Left;
+
+    // 贝塞尔局部 Z 向下，抬脚传负偏移，下压传正偏移。
+    if (gait_param->Leg_State[legid] == Swing)
+    {
+        const float lift = Is_Low_Posture() ? LOW_STEP_HEIGHT : gait_param->step_height;
+        Bezier(legid, start.x, start.z, half_step, ground_z,
+               -lift, 0, ground_z, duration,
+               first_pair ? t : t - half_cycle, &gait_param->VMC_Swing_Walk[legid]);
+    }
+    else if (gait_param->Leg_State[legid] == Stance)
+    {
+        Bezier_Stance(legid, start.x, start.z, -half_step, ground_z,
+                      gait_param->step_height_down, 0, ground_z, duration,
+                      first_pair ? t - half_cycle : t, &gait_param->VMC_Stance_Walk[legid]);
     }
 }
 
@@ -298,97 +250,45 @@ void gait(uint8_t legid, GaitParam *gait_param, action_param *Action_Param, Eule
 //控制四条腿行走的函数
 void Walk_Away(GaitParam *gait_param, action_param *Action_Param, Euler *Euler_Angle, float t)
 {
-    // 因为步态是周期运动,把时间t缩短到一个周期中
-    if (t >= gait_param->term)
-    {
-        float t_former = t;             // 暂存原来的时间t
-        t = fmodf(t, gait_param->term); // 对t按term取余,得到0~term的一个数
-        // gait_param->Cycle_Index = round((t_former - t) / gait_param->term); // 求出从开始到t时刻一共经历了几个周期,后面用于给定足端目标位置
-    }
-    gait_param->last_t = gait_param->t; // t存储的是当前时间,而gait_param->last_t和gait_param->t是为了记录上一次进入walk_away函数时候的时间
-    gait_param->t = t;
+    // [Codex 修改] 首拍和跨过半周期边界时，重新记录四脚起点。
+    gait_param->last_t = gait_param->t;
+    gait_param->t = fmodf(t, gait_param->term);
 
     SetDogChangeAble(DISABLE);
-    // 腿的状态切换 时序
-    // 如果当前时间gait_param->t在0`0.5周期,且上一刻的时间大于0.5周期(即上一刻是一个步态周期的结尾),切换一次状态
-    if ((((gait_param->t) >= 0) && ((gait_param->t) < (0.5f * gait_param->term)) &&
-         ((gait_param->last_t) > (0.5f * gait_param->term)) && ((gait_param->last_t) <= (gait_param->term))) ||
-        (((gait_param->t) <= 0.001) && ((gait_param->last_t <= 0.001)))) // 腿0腿2摆动相,腿1腿3支撑相
+    // [Codex 修改] 收步走完整个周期，进入下一轮摆动前交给 Keep。
+    if (gait_param->Walk_State == Stop && gait_param->t < gait_param->last_t)
     {
-        // 切换状态
-        gait_param->Leg_State[0] = Swing;
-        gait_param->Leg_State[2] = Swing;
-        gait_param->Leg_State[1] = Stance;
-        gait_param->Leg_State[3] = Stance;
-
+        Action_Param->Launch_Flag = Finish;
+        ChangeDogState(Keep);
         SetDogChangeAble(ENABLE);
+        return;
+    }
+    const float half_cycle = 0.5f * gait_param->term;
+    const bool first_pair_swings = gait_param->t < half_cycle;
+    const bool last_first_pair_swung = gait_param->last_t < half_cycle;
+    if (gait_param->Walk_State == First || first_pair_swings != last_first_pair_swung)
+    {
+        gait_param->Leg_State[Leg_Front_Right] = first_pair_swings ? Swing : Stance;
+        gait_param->Leg_State[Leg_Rear_Left] = gait_param->Leg_State[Leg_Front_Right];
+        gait_param->Leg_State[Leg_Rear_Right] = first_pair_swings ? Stance : Swing;
+        gait_param->Leg_State[Leg_Front_Left] = gait_param->Leg_State[Leg_Rear_Right];
+        if (gait_param->Walk_State == First)
+            gait_param->Walk_State = Later;
 
-        // 切换状态的这一刻获取步态起始点
-        for (int i = 0; i <= 3; i++)
+        const float length = Is_Low_Posture() ? LOW_STEP_LENGTH : gait_param->std_step_length;
+        const float step = gait_param->Dire == Back ? -length : length;
+        for (uint8_t i = 0; i < 4; ++i)
         {
             Get_Now_Pos_Spd(i);
-            Euler_Update(Euler_Angle);
-            Coordinate_Transform(&leg[i].Foot.p, &Action_Param->Init_Pos[i], -Euler_Angle->Pitch, &leg[i], i);
+            Action_Param->Init_Pos[i] = leg[i].Foot.p;
+            gait_param->step_length[i] = step;
         }
-        /*
-                if (gait_param->Walk_State == First)
-                {
-                    gait_param->step_length = gait_param->std_step_length / 2.0f;
-                    gait_param->Walk_State = Later;
-                }
-        */
-        // 偏航角矫正
-        Yaw_Pos_Crol(Euler_Angle, gait_param, gait_param->Yaw_max);
-
-        // 俯仰角用于修改步态
-        Pitch_Pos_Offest(Euler_Angle, gait_param);
     }
-    // 如果当前时间gait_param->t在0.5`1个周期,且上一刻的时间小于0.5周期(即上一刻是半个步态周期的结尾),切换一次状态
-    else if ((((gait_param->t) >= (0.5f * gait_param->term) && ((gait_param->t) < (gait_param->term))) &&
-              (((gait_param->last_t) > 0) && (gait_param->last_t) < (0.5f * gait_param->term))) ||
-             ((gait_param->t) >= (0.5f * gait_param->term) && (gait_param->t) <= (0.5f * gait_param->term + 0.001) &&
-              ((gait_param->last_t) >= (0.5f * gait_param->term)) && (gait_param->last_t) <= (0.5f * gait_param->term + 0.001))) // 腿1腿3摆动相,腿0腿2支撑相
-    {
-        // 切换状态
-        gait_param->Leg_State[1] = Swing;
-        gait_param->Leg_State[3] = Swing;
-        gait_param->Leg_State[0] = Stance;
-        gait_param->Leg_State[2] = Stance;
 
-        SetDogChangeAble(ENABLE);
-
-        // 切换状态的这一刻获取步态起始点
-        for (int i = 0; i <= 3; i++)
-        {
-            Get_Now_Pos_Spd(i);
-            Euler_Update(Euler_Angle);
-            Coordinate_Transform(&leg[i].Foot.p, &Action_Param->Init_Pos[i], -Euler_Angle->Pitch, &leg[i], i);
-        }
-
-        // 偏航角矫正
-        Yaw_Pos_Crol(Euler_Angle, gait_param, gait_param->Yaw_max);
-
-        // 俯仰角用于修改步态
-        Pitch_Pos_Offest(Euler_Angle, gait_param);
-
-        /*if (gait_param->Walk_State == Later)
-        {
-            gait_param->step_length = gait_param->std_step_length;
-        }*/
-    }
-    /*if (gait_param->Walk_State == Later)
-    {*/
     gait(0, gait_param, Action_Param, Euler_Angle, gait_param->t);
     gait(1, gait_param, Action_Param, Euler_Angle, gait_param->t);
     gait(2, gait_param, Action_Param, Euler_Angle, gait_param->t);
     gait(3, gait_param, Action_Param, Euler_Angle, gait_param->t);
-    /*}
-    else */
-    if (gait_param->Walk_State == Stop)
-    {
-        SetDogChangeAble(ENABLE);
-        Action_Param->Launch_Flag = Finish;
-    }
 }
 // 外部函数修改Walk参数的接口
 void Set_Target_Yaw(float Target_Yaw)
@@ -406,6 +306,11 @@ void Set_Walk_Length(float Walk_Length)
     gait_param.std_step_length = Walk_Length;
 }
 
+void Request_Walk_Stop(void)
+{
+    gait_param.Walk_State = Stop;
+}
+
 void Set_Turning_Kp(float Kp)
 {
     gait_param.VMC_Euler_Walk.Kp_x = Kp;
@@ -415,7 +320,8 @@ static float tick_start = 0; // 动作的开始时间(s)
 
 void walk_enter()
 {
-    gait_param.t = 0;
+    gait_param.t = 0.0f;
+    gait_param.last_t = 0.0f;
     SetDogChangeAble(DISABLE);     // 动作完成前禁止切换状态
     gait_param.Walk_State = First; // 设置walk状态为第一次迈步
     Action_Param.Launch_Flag = Launch;
@@ -423,6 +329,17 @@ void walk_enter()
     tick_start = Time_Points_Param.Now_Tick; // 获取当前时间
 //    Yaw_Reset(&Euler_Angle);
     // Change_Dog_Pitch_State(Follow_Ground);
+    // [Codex 修改] 力控直行从当前站高起步，避免进入 Walk 时切换支撑面高度。
+    if (Get_Now_Ctrl_State() == Force_Ctrl)
+    {
+        const Pos_motor pure_torque = {0};
+        gait_param.stance_height = Is_Low_Posture() ? -Action_Param.squat_z[Leg_Front_Right] :
+                                                    Action_Param.stand_height[Leg_Front_Right];
+        Change_Dog_Pitch_State(Follow_Dog);
+        Set_All_Motor_Param(&pure_torque);
+        return; // Walk_Away 的首拍会读取四腿的实际足端。
+    }
+
     for (int i = 0; i <= 3; i++)
     {
         Get_Now_Pos_Spd(i);

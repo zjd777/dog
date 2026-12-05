@@ -32,6 +32,7 @@ static bool read_periodic_gyro(uint32_t now, float gyro[3])
     return true;
 }
 
+//零偏修正代码
 static bool calibrate_gyro_bias(void)
 {
     const uint32_t sample_count = 1000U;

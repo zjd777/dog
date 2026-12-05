@@ -11,7 +11,7 @@
 // Parameters related to receiving data  接收数据相关参数
 uint8_t sbus_start = 0;
 uint8_t sbus_buf_index = 0;
-uint8_t sbus_new_cmd = 0;
+volatile uint8_t sbus_new_cmd = 0;
 
 // data-caching mechanism  数据缓存
 uint8_t inBuffer[SBUS_RECV_MAX] = {0};
@@ -79,7 +79,7 @@ void SBUS_Reveive(uint8_t data)
     if (sbus_start == 0 && data == SBUS_START)
     {
         sbus_start = 1;
-        sbus_new_cmd = 0;
+        // [Codex 修改] 新帧帧头保留上一完整帧的待处理标志。
         sbus_buf_index = 0;
         inBuffer[sbus_buf_index] = data;
         inBuffer[SBUS_RECV_MAX - 1] = 0xff;

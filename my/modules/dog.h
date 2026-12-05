@@ -192,9 +192,10 @@ void Motor_Convert_To_Joint(Param *param, Kine *Joint, Kine *Motor);
 void Motor_Convert_To_Foot(Param *param, foot *Foot, Kine *Joint, Kine *Motor);
 void Foot_Convert_To_Motor(Param *param, foot *Foot, Kine *Joint, Kine *Motor);
 
-void Leg_Initpos_Reset(void);
+bool Leg_Initpos_Reset(void);
 void leg_init(void);
 void Set_Motor_Target_Torque(LEG *leg);
+void Apply_Foot_Target_Force(LEG *leg, const PD *gains);
 void Set_Motor_Target_Pos(LEG *leg);
 void Get_Now_Pos_Spd(uint8_t legid);
 

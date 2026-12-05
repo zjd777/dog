@@ -34,21 +34,21 @@ C_SOURCES := \
   Device/BMI088/BMI088driver.c \
   Device/BMI088/BMI088Middleware.c \
   Device/BMI088/imu.c \
-  BSP/bsp_uart.c \
-  BSP/bsp_sbus.c \
-  my/ANO_TC.c \
-  my/action.c \
-  my/dog.c \
-  my/fsm.c \
-  my/delay_DWT.c \
-  my/pos_ctrl.c \
-  my/walk.c \
+  Device/BSP/bsp_uart.c \
+  Device/BSP/bsp_sbus.c \
+  my/optional/ANO_TC.c \
+  my/modules/action.c \
+  my/modules/dog.c \
+  my/modules/fsm.c \
+  my/optional/delay_DWT.c \
+  my/optional/pos_ctrl.c \
+  my/modules/walk.c \
   Device/remote_control/obstacle_course.c\
   build_support/runtime.c
 
 CXX_SOURCES := \
-  my/control_task.cpp \
-  my/motor_task.cpp \
+  my/modules/control_task.cpp \
+  my/modules/motor_task.cpp \
   Device/unitree/UART.cpp \
   Device/unitree/motor_YS.cpp \
   Device/unitree/math_support.cpp \

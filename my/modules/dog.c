@@ -491,22 +491,20 @@ void Set_Motor_Target_Pos(LEG *leg)
 
 /* ------------------------------------------电机的初始化------------------------------------------------ */
 //把当前电机反馈读数，记录为已知关节姿态对应的参考读数
-void Leg_Initpos_Reset(void)
+bool Leg_Initpos_Reset(void)
 {
-    if ((motor[0].mode == 0) && (motor[1].mode == 0) && (motor[2].mode == 0) && (motor[3].mode == 0) && (motor[4].mode == 0) && (motor[5].mode == 0) && (motor[6].mode == 0) && (motor[7].mode == 0))
+    // [Codex 修改] 八台反馈都就绪后才写入参考，电机反馈的 FOC 模式也可采集。
+    if (!motor_all_feedback_ready())
+        return false;
+
+    for (uint8_t i = 0U; i < 4U; ++i)
     {
-        leg[0].const_param.start_motor_Alpha = motor[0].measure.Pos;
-        leg[0].const_param.start_motor_Beta = motor[1].measure.Pos;
-
-        leg[1].const_param.start_motor_Alpha = motor[2].measure.Pos;
-        leg[1].const_param.start_motor_Beta = motor[3].measure.Pos;
-
-        leg[2].const_param.start_motor_Alpha = motor[4].measure.Pos;
-        leg[2].const_param.start_motor_Beta = motor[5].measure.Pos;
-
-        leg[3].const_param.start_motor_Alpha = motor[6].measure.Pos;
-        leg[3].const_param.start_motor_Beta = motor[7].measure.Pos;
+        Param *param = &leg[i].const_param;
+        param->start_motor_Alpha = motor[2U * i + param->motor_Alpha_id].measure.Pos;
+        param->start_motor_Beta = motor[2U * i + param->motor_Beta_id].measure.Pos;
+        Get_Now_Pos_Spd(i);
     }
+    return true;
 }
 
 //大腿 0 2 4 6
@@ -803,6 +801,34 @@ void Cycloid(uint8_t legid, float start_x, float start_z, float end_x, float max
 */
 
 /**
+ * @brief [Codex 修改] 将单腿的足端目标换算为髋、膝力矩，供起立、保持和行走共用。
+ * @param leg Foot_Target 为轨迹目标，Foot 为电机反馈经正解得到的足端状态。
+ * @param gains X、Z 方向的足端刚度（N/m）和阻尼（N·s/m）。
+ * @details 用位置误差和速度误差算虚拟力，经雅可比转置换成输出轴力矩。
+ *          保持时目标速度为零。力矩限幅后写入电机目标，由 TIM8 周期发送。
+ */
+void Apply_Foot_Target_Force(LEG *leg, const PD *gains)
+{
+    // 输出轴力矩暂沿用单腿测试限值，单位 N·m。
+    const float hip_limit = 10.0f;
+    const float knee_limit = 10.0f;
+    leg->VMC_Output_Force = (Point){
+        gains->Kp_x * (leg->Foot_Target.p.x - leg->Foot.p.x) +
+        gains->Kd_x * (leg->Foot_Target.v.x - leg->Foot.v.x),
+        0.0f,
+        gains->Kp_z * (leg->Foot_Target.p.z - leg->Foot.p.z) +
+        gains->Kd_z * (leg->Foot_Target.v.z - leg->Foot.v.z)
+    };
+    VMC_Jacobi_Matrix(leg, &leg->const_param, &leg->VMC_Output_Force, &leg->Motor_Torque);
+    leg->Motor_Torque.Alpha = fminf(hip_limit, fmaxf(-hip_limit, leg->Motor_Torque.Alpha));
+    leg->Motor_Torque.Beta = fminf(knee_limit, fmaxf(-knee_limit, leg->Motor_Torque.Beta));
+    Set_Motor_Target_Torque(leg);
+}
+
+static Point bezier_trajectory(uint8_t legid, float start_x, float start_z, float end_x, float end_z,
+                               float max_z, float Delta_x, float Delta_z, float T, float t, Point *velocity);
+
+/**
  * @brief 足端走贝塞尔曲线,摆动相使用
  * @param legid 输入腿的id,判断是哪只腿走摆线(涉及速度取正取负)
  * @param start_x,start_z 腿坐标系下曲线始端
@@ -815,26 +841,16 @@ void Cycloid(uint8_t legid, float start_x, float start_z, float end_x, float max
  */
 void Bezier(uint8_t legid, float start_x, float start_z, float end_x, float end_z, float max_z, float Delta_x, float Delta_z, float T, float t, PD *Swing)
 {
-    if (legid <= 3 && legid >= 0) // 严防数组越界
-    {
-        Get_Now_Pos_Spd(legid);
+    // [Codex 修改] 摆动与支撑共用贝塞尔的位置和速度目标。
+    if (legid > 3)
+        return;
 
-        Point p = {0, 0, 0};
-        p = Bezier_Generator(legid, start_x, start_z, end_x, end_z, max_z, Delta_x, Delta_z, T, t);
-        Coordinate_Transform(&p, &leg[legid].Foot_Target.p, Euler_Angle.Pitch, &leg[legid], legid);
-
-        // leg[legid].Target_p.x = VMC_Filter(leg[legid].Target_p.x,leg[legid].now.Pos_Filter.x,leg[legid].now.Pos_Filter.Max_AMP_x);
-        // leg[legid].Target_p.z = VMC_Filter(leg[legid].Target_p.z,leg[legid].now.Pos_Filter.z,leg[legid].now.Pos_Filter.Max_AMP_z);
-
-        PD_Control(Swing, &leg[legid].Foot_Target.p, &leg[legid].Foot.p, &leg[legid].VMC_Output_Force);
-        VMC_Jacobi_Matrix(&leg[legid], &leg[legid].const_param,
-                          &leg[legid].VMC_Output_Force, &leg[legid].Motor_Torque);
-
-        // leg[legid].VMC_Output_Force.x = VMC_Filter(leg[legid].VMC_Output_Force.x, leg[legid].now.Force_Filter.x, leg[legid].now.Force_Filter.Max_AMP_x);
-        // leg[legid].VMC_Output_Force.z = VMC_Filter(leg[legid].VMC_Output_Force.z, leg[legid].now.Force_Filter.z, leg[legid].now.Force_Filter.Max_AMP_z);
-
-        Set_Motor_Target_Torque(&leg[legid]);
-    }
+    Get_Now_Pos_Spd(legid);
+    Point velocity = {0};
+    Point position = bezier_trajectory(legid, start_x, start_z, end_x, end_z, max_z, Delta_x, Delta_z, T, t, &velocity);
+    Coordinate_Transform(&position, &leg[legid].Foot_Target.p, Euler_Angle.Pitch, &leg[legid], legid);
+    Coordinate_Transform(&velocity, &leg[legid].Foot_Target.v, Euler_Angle.Pitch, &leg[legid], legid);
+    Apply_Foot_Target_Force(&leg[legid], Swing);
 }
 
 /**
@@ -850,26 +866,7 @@ void Bezier(uint8_t legid, float start_x, float start_z, float end_x, float end_
  */
 void Bezier_Stance(uint8_t legid, float start_x, float start_z, float end_x, float end_z, float max_z, float Delta_x, float Delta_z, float T, float t, PD *Stance)
 {
-    if (legid <= 3 && legid >= 0) // 严防数组越界
-    {
-        Get_Now_Pos_Spd(legid);
-
-        Point p = {0, 0, 0};
-        p = Bezier_Generator(legid, start_x, start_z, end_x, end_z, max_z, Delta_x, Delta_z, T, t);
-        Coordinate_Transform(&p, &leg[legid].Foot_Target.p, Euler_Angle.Pitch, &leg[legid], legid);
-
-        // leg[legid].Target_p.x = VMC_Filter(leg[legid].Target_p.x,leg[legid].now.Pos_Filter.x,leg[legid].now.Pos_Filter.Max_AMP_x);
-        // leg[legid].Target_p.z = VMC_Filter(leg[legid].Target_p.z,leg[legid].now.Pos_Filter.z,leg[legid].now.Pos_Filter.Max_AMP_z);
-
-        PD_Control(Stance, &leg[legid].Foot_Target.p, &leg[legid].Foot.p, &leg[legid].VMC_Output_Force);
-        VMC_Jacobi_Matrix(&leg[legid], &leg[legid].const_param,
-                          &leg[legid].VMC_Output_Force, &leg[legid].Motor_Torque);
-
-        // leg[legid].VMC_Output_Force.x = VMC_Filter(leg[legid].VMC_Output_Force.x, leg[legid].now.Force_Filter.x, leg[legid].now.Force_Filter.Max_AMP_x);
-        // leg[legid].VMC_Output_Force.z = VMC_Filter(leg[legid].VMC_Output_Force.z, leg[legid].now.Force_Filter.z, leg[legid].now.Force_Filter.Max_AMP_z);
-
-        Set_Motor_Target_Torque(&leg[legid]);
-    }
+    Bezier(legid, start_x, start_z, end_x, end_z, max_z, Delta_x, Delta_z, T, t, Stance);
 }
 
 /**
@@ -945,6 +942,12 @@ Point Cycloid_Generator(uint8_t legid, float start_x, float start_z, float s, fl
  */
 Point Bezier_Generator(uint8_t legid, float start_x, float start_z, float end_x, float end_z, float max_z, float Delta_x, float Delta_z, float T, float t)
 {
+    return bezier_trajectory(legid, start_x, start_z, end_x, end_z, max_z, Delta_x, Delta_z, T, t, NULL);
+}
+
+static Point bezier_trajectory(uint8_t legid, float start_x, float start_z, float end_x, float end_z,
+                               float max_z, float Delta_x, float Delta_z, float T, float t, Point *velocity)
+{
     // 初始化
     // 腿坐标系下的目标位置,起点终点坐标
     Point Target_Pos_leg = {0, 0, 0};
@@ -975,18 +978,33 @@ Point Bezier_Generator(uint8_t legid, float start_x, float start_z, float end_x,
         Std_Time = Now_Discrete_Time_Point / T; // 标准化时间,范围0-1
 
     // 计算目标x
+    const float control_z = max_z * 0.09f / 0.0675f;
     Target_Pos_Bezier.x = (1.0f - Std_Time) * (1.0f - Std_Time) * (1.0f - Std_Time) * Start_Bezier.x +
                           3.0f * (1.0f - Std_Time) * (1.0f - Std_Time) * Std_Time * Start_Bezier.x +
                           3.0f * (1.0f - Std_Time) * Std_Time * Std_Time * End_Bezier.x +
                           Std_Time * Std_Time * Std_Time * End_Bezier.x;
 
     Target_Pos_Bezier.z = (1 - Std_Time) * (1.0f - Std_Time) * (1.0f - Std_Time) * Start_Bezier.z +
-                          3.0f * (1.0f - Std_Time) * (1 - Std_Time) * Std_Time * (max_z * 0.09f / 0.0675f) +
-                          3.0f * (1.0f - Std_Time) * Std_Time * Std_Time * (max_z * 0.09f / 0.0675f) +
+                          3.0f * (1.0f - Std_Time) * (1 - Std_Time) * Std_Time * control_z +
+                          3.0f * (1.0f - Std_Time) * Std_Time * Std_Time * control_z +
                           Std_Time * Std_Time * Std_Time * End_Bezier.z;
 
     // 贝塞尔曲线坐标系转化到腿坐标系
     Bezier_Trans_Inv(legid, &Target_Pos_leg, &Target_Pos_Bezier, Delta_x, Delta_z);
+    if (velocity != NULL)
+    {
+        // 只反变换速度的轴方向，平移量不参与速度换算。
+        Point local_velocity = {0};
+        if (T > 0.0f && t >= 0.0f && t < T)
+        {
+            const float u = Std_Time;
+            const float remaining = 1.0f - u;
+            local_velocity.x = 6.0f * u * remaining * (End_Bezier.x - Start_Bezier.x) / T;
+            local_velocity.z = 3.0f * (remaining * remaining * (control_z - Start_Bezier.z) +
+                                       u * u * (End_Bezier.z - control_z)) / T;
+        }
+        Bezier_Trans_Inv(legid, velocity, &local_velocity, 0.0f, 0.0f);
+    }
     return Target_Pos_leg;
 }
 

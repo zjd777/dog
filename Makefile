@@ -16,7 +16,7 @@ include build_support/sources.mk
 
 CPU := -mcpu=cortex-m7 -mthumb -mfpu=fpv5-d16 -mfloat-abi=hard
 DEFINES := -DUSE_HAL_DRIVER -DSTM32H723xx -DARM_MATH_CM7 -D__PROGRAM_START=Reset_Handler
-INCLUDES := -ICore/Inc -IBSP -Imy -IDevice/unitree -IDevice/remote_control \
+INCLUDES := -ICore/Inc -IDevice/BSP -Imy/modules -Imy/optional -IDevice/unitree -IDevice/remote_control \
  -IDevice/BMI088/inc -IDevice/BMI088 \
  -IDrivers/STM32H7xx_HAL_Driver/Inc -IDrivers/STM32H7xx_HAL_Driver/Inc/Legacy \
  -IDrivers/CMSIS/Device/ST/STM32H7xx/Include -IDrivers/CMSIS/Include -IDrivers/CMSIS/DSP/Include

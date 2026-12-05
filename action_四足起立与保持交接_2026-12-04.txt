@@ -1,0 +1,70 @@
+四足上电、起立、保持与直行交接
+2026-12-04，Asia/Shanghai
+
+一、当前版本和运行入口
+
+分支为「行走」，HEAD 为 f96e756（遥控单腿）。以下改动仍在工作区。接手先核对 git status、git diff 和实际源码，旧交接里的活动入口及参数属于当时版本。
+
+默认四足，无模式选择。main.c 先初始化八台电机及四腿参数。原有 while (1) 中，Leg_Initpos_Reset() 在八台反馈都有效、无故障且未满 50 ms 时记录四腿参考，更新足端正解，成功后启动 TIM3。实机采集前须把四腿摆到机械标记。
+
+按机器狗自身朝前编号。USART2／MC02 P4 对应右前 ID0/1、左前 ID6/7，USART3／MC02 P5 对应右后 ID2/3、左后 ID4/5。各对电机的偶数 ID 是髋，奇数 ID 是膝。
+
+TIM3 调 DogFSM()，负责算动作。TIM8 轮流发送八台电机目标。串口中断更新 motor[].measure。主循环处理 SBUS，当前尚无四足遥控动作请求。单腿测试函数保留为调试入口。main.c 仍传 control_task_init(false)，IMU 初始化和更新当前关闭，原有静止零偏校准保留。
+
+目前用现有状态机离线跑通 Start → Stand → Keep → Walk。默认上电进 Start 等待并发零力矩。验证时先提交 ChangeDogState(Stand)，等进入 Keep，再提交 ChangeDogState(Walk)。当前固件的主循环只解码遥控，拨杆和摇杆尚未绑定这两个请求。
+
+二、action.c 改动及理由
+
+1. Start
+   start_enter()、start_run() 恢复为空回调，沿用参考工程的等待方式。原来的 0 号腿前移 5 cm／2 s 测试从这里移除。Start 初始允许切换，等已有 ChangeDogState() 提交请求。
+
+2. Stand_Up()
+   第一次执行时，四腿用 Get_Now_Pos_Spd() 更新反馈，记录各自实测足端起点。站高参数 h[i] 存的是正距离，实际目标 Z 取 -h[i]。保留的位控分支也改了终点 Z 和贝塞尔竖直偏移，并使用每条腿自己的站高。
+   当前起立走力控分支。用已有 line_Generator() 生成直线位置，用 3u²-2u³ 调整沿线进度，起点和终点的目标速度为零。超过起立时长后，每拍仍按站立终点和零目标速度算力矩。原有四次 line() 调用留作注释，便于对照。
+
+3. stand_enter()、stand_run()、Judge_Keep_State()
+   stand_enter() 选择 Force_Ctrl 和 Follow_Dog，清零电机内置 K_p/K_w，禁止切换，并用 tick_start 记下进入时间。
+   stand_run() 每拍用当前时间减 tick_start 得到动作时间。起立满 2 s 且四脚实测 X、Z 的单轴绝对误差都小于 0.01 m 时，提交 Keep 请求并允许状态切换。时间到了但有一脚没到位时继续控制终点。
+   Judge_Keep_State() 先把站立目标变换到反馈所在坐标系，再逐腿比较 X 和 Z。旧代码的高度判断误读了 Foot.p.x。
+
+4. Apply_Foot_Target_Force()、Keep_All_Leg()、keep_run()
+   原来写在 action.c 的 apply_stand_foot_force() 已移到 dog.c，改名 Apply_Foot_Target_Force()，供起立、保持和行走共用。每个方向的虚拟力由 Kp × 位置误差 + Kd × 速度误差得到。继续调用已有 VMC_Jacobi_Matrix() 换算髋膝力矩，分别限幅，再由 Set_Motor_Target_Torque() 写 motor[].target，TIM8 负责发送。
+   Keep_All_Leg() 在力控保持时清零足端目标速度。默认 keep_type=0 持续保持 X=0、Z=-stand_height[i]；进入 Keep 后无需再做一次起立。旧 keep_type=1 仍逐拍用实测 X，已去掉左侧 X 的额外反号。它目前不会在收步时锁存四脚位置，这项行为留给后续遥控收步方案。
+   旧 PD_Control() 仍用于 dog.c 的 line()、Cycloid() 及遗留动作，其 D 项用每拍误差差分。行走的 Bezier()、Bezier_Stance() 已改用 Apply_Foot_Target_Force()。
+
+5. squat_run()
+   下蹲插值后的保持改为逐腿调用已有 Keep_One_Leg()，使用 VMC_Swing_Squat，继续走旧 PD 路径。下蹲无当前遥控入口，未做新实机测试。
+
+三、当前参数和来源
+
+- Action_Param.stand_height 四腿均为 0.1475 m，stand_tm 为 2.0 s，Max_Diff 为 0.01 m。这三个数值来自原 Action_Param。站高的存值为正，机身坐标里的足端目标 Z 为负。
+- VMC_Swing_Stand、VMC_Stance_Keep 四腿的 X、Z 都用 Kp=100 N/m、Kd=4 N·s/m。来源为 motor_task.cpp 的 single_leg_remote_test() 中的 foot_kp、foot_kd。旧参数 Kp_x=400、Kp_z=4000，旧 Kd 的差分计算方式与当前速度阻尼不同。
+- Posctrl_stand、Posctrl_keep 从 {0, 0.1, 2} 改为 {0, 0, 0}。实际电机命令仍使用 FOC，内置 K_p/K_w 为零。
+- Apply_Foot_Target_Force() 内髋、膝各限 ±10 N·m，来自同一单腿测试的输出轴限值。上述增益、限矩尚未做整机承重确认。
+- walk.c 当前步长 0.08 m，抬脚 0.015 m，整周期 2.0 s。力控直行进入 Walk 时取 Action_Param.stand_height 作为支撑高度，目前为 0.1475 m。步长的前后终点相对髋轴分别为 +4 cm 和 -4 cm。摆动和支撑的 X、Z 都用 Kp=100 N/m、Kd=4 N·s/m，支撑前馈已置零，电机内置 K_p/K_w 同样为零。
+
+四、walk.c 和 dog.c 的行走改动
+
+- 继续用 walk_run() → Walk_Away() → gait() → Bezier()/Bezier_Stance()。首拍和每次跨过半周期边界更新四条腿的实测起点，右前＋左后、右后＋左前两组交替。首版直行统一用 std_step_length 分配四腿步长，机身坐标 X 向前、Z 向上。左右脚目标使用同一坐标约定，抬脚传给贝塞尔内部时换号。
+- 保留贝塞尔位置公式，增加对应的目标速度。力控摆动和支撑共用这套轨迹和足端力控。已有位置生成器的调用接口保留。
+- 参考工程的旧值是步长 15 cm、抬脚 5 cm、周期 0.2 s，旧支撑前馈为 60 N。当前首轮参数已替换。试算表明，在 14.75 cm 站高下，抬脚 2 cm 的部分目标会超过膝关节软件限位；把共同站高改为 16 cm 后，12 cm 步长、2 cm 抬脚通过离线逆解。这一组只做了试算，当前源码实际采用 8 cm、1.5 cm、2 s。
+
+五、验证结果
+
+- 已完成固件编译，以及用实际状态机、动作、正解和力矩计算做的主机验证。覆盖参考采集后才启动 TIM3、Start 零力矩、起立直线目标、超时后继续控制、少一脚到位时留在 Stand、切到 Keep 的力矩衔接，以及保持偏差下的力矩和限幅。
+- 用真实步态函数在主机按 3 ms 控制节拍验证了 Keep → Walk、两个周期的换相、贝塞尔目标速度和八台输出限幅。最后用 8 cm、1.5 cm、2 s 重新验算两个周期，足端目标全部通过现有逆解，最小膝角约 -149.1°，距 -150° 软件限位约 0.9°。最后一组参数已编译通过。
+- 本轮未烧录。整机承重、实际站高、八台实机反馈间隔和行走稳定性留待装车核验。
+
+六、下一步从遥控接入开始
+
+1. control_task.cpp 目前只调用 SBUS_Handle()。接通四足起立、行走请求，复用已有的死区逻辑。摇杆在死区外连续走，稳定回中或 SWB 拨上后收步并有力保持。实体 SWB 上档对应通道值 1000 还是 2000，须先从遥控数据确认。
+2. walk.c 的现有 Stop 处理在本拍 gait() 调用之后。接收步时，应走完当前完整周期，并在下一周期抬腿前转入 Keep。action.c 需要在切入保持时记录一次四脚实际位置并持续保持。当前 Keep 的默认目标是 X=0 和固定站高，keep_type=1 则逐拍更新 X，都还没有接入所需的收步姿态锁存。
+3. Device/BSP/bsp_sbus.c 新帧帧头处会清 sbus_new_cmd。主循环若尚未处理上一完整帧，这一帧的拨杆变化可能被漏读。接遥控前先修这个入口行为，再验证正常收步、失联或电机反馈异常时撤力，以及恢复后重新允许的流程。
+4. 装车后启用 IMU，继续使用 BMI088 已有零偏校准，先核对机身姿态轴向和数据更新时间，再接俯仰、偏航补偿。
+
+- 后续改动按用户确定的顺序做，先说明具体范围，取得授权后再动控制源码。保留用户注释，不手改生成产物，不调整 NVIC，不恢复障碍赛或视觉。
+
+七、根目录资料
+
+- 建议常用入口保留本文、机械结构与关节角度约定_2026-11-05.txt、BUILD.md，以及原厂 PDF。机械记录包含 28:28 同步带、相对膝角和足端球心尺寸，构建文档和硬件手册各有独立用途。机械记录里关于装配现状和接口的旧描述，以当前源码及实物为准。
+- 三份旧 TXT 在当前工作区显示为删除，需要查历史时可从 HEAD f96e756 读取。原 Corgi 参考工程位于 C:/Users/MECHREVO/Desktop/farmwork/Corgi_for_ROBOCON/corgi。

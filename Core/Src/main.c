@@ -101,16 +101,16 @@ int main(void)
   MX_USART1_UART_Init();
   MX_TIM3_Init();
   /* USER CODE BEGIN 2 */
-  // 单腿测试使用机身坐标，启动时不依赖 IMU 校准。
+  // [Codex 修改] 先接通八台反馈。采集参考前，四条腿须摆在机械标记位置。
   if (control_task_init(false) == 0U)
   {
     Error_Handler();
   }
-  leg_init();                                       //给腿设参数
-  // HAL_Delay(2000);
-  // 自动归位使用leg_init中的参考读数；采集参考时需摆到已知姿态。
-  // Leg_Initpos_Reset();                             //记录当前的角度，和init的值形成对照
 
+  leg_init();                                       //给腿设参数
+  
+  bool leg_reference_ready = false;
+  // HAL_Delay(2000);
 
     // while(BMI088_init())
     // {
@@ -133,6 +133,16 @@ int main(void)
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */
+    // [Codex 修改] 四腿参考采集成功后才启动动作状态机。
+    if (!leg_reference_ready && Leg_Initpos_Reset())
+    {
+      leg_reference_ready = true;
+      __HAL_TIM_SET_COUNTER(&htim3, 0);             // 清零计数器
+      __HAL_TIM_CLEAR_FLAG(&htim3, TIM_FLAG_UPDATE);    // 清除残留更新标志
+      if (HAL_TIM_Base_Start_IT(&htim3) != HAL_OK)
+        Error_Handler();
+    }
+    //控制入口
     control_task ();
   }
   /* USER CODE END 3 */

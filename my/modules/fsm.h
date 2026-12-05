@@ -49,6 +49,7 @@ typedef struct
 extern "C" {
 #endif
 void DogFSM(void);
+void ResetDogFSM(void);
 // 提交切换请求；由 DogFSM 在获得切换许可后执行退出、进入和运行回调。
 void ChangeDogState(DOG_State x);
 DOG_State GetNowDogState(void);

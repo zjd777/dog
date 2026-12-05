@@ -55,6 +55,13 @@ typedef struct
 
 extern action_param Action_Param;
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+bool Is_Low_Posture(void);
+#ifdef __cplusplus
+}
+#endif
 void Stand_Up(float t, float tm, float *h);
 void Squat_Down(float t, float tm, float *x, float *z);
 bool Abs_Diff_Judge(float a, float b, float Max_Diff);

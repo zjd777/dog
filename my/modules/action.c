@@ -32,12 +32,12 @@ action_param Action_Param = {
     // Keep状态参数
     .Max_Diff = 0.01,
     .VMC_Stance_Keep = {
-        {400, 1000, 0.5, 4000, 4000, 0.5, 0, 0},
-        {400, 1000, 0.5, 4000, 4000, 0.5, 0, 0},
-        {400, 1000, 0.5, 4000, 4000, 0.5, 0, 0},
-        {400, 1000, 0.5, 4000, 4000, 0.5, 0, 0},
+        {.Kp_x = 100.0f, .Kd_x = 4.0f, .Kp_z = 100.0f, .Kd_z = 4.0f},
+        {.Kp_x = 100.0f, .Kd_x = 4.0f, .Kp_z = 100.0f, .Kd_z = 4.0f},
+        {.Kp_x = 100.0f, .Kd_x = 4.0f, .Kp_z = 100.0f, .Kd_z = 4.0f},
+        {.Kp_x = 100.0f, .Kd_x = 4.0f, .Kp_z = 100.0f, .Kd_z = 4.0f},
     },
-    .Posctrl_keep = {0, 0.1, 2},
+    .Posctrl_keep = {0, 0, 0},
 		.keep_type = 0,
 		
     // Stand状态参数
@@ -46,16 +46,17 @@ action_param Action_Param = {
 
     .stand_tm = 2.0f,
     .VMC_Swing_Stand = {
-        {400, 1000, 0.5, 4000, 4000, 0.5, 0, 0},
-        {400, 1000, 0.5, 4000, 4000, 0.5, 0, 0},
-        {400, 1000, 0.5, 4000, 4000, 0.5, 0, 0},
-        {400, 1000, 0.5, 4000, 4000, 0.5, 0, 0},
+        {.Kp_x = 100.0f, .Kd_x = 4.0f, .Kp_z = 100.0f, .Kd_z = 4.0f},
+        {.Kp_x = 100.0f, .Kd_x = 4.0f, .Kp_z = 100.0f, .Kd_z = 4.0f},
+        {.Kp_x = 100.0f, .Kd_x = 4.0f, .Kp_z = 100.0f, .Kd_z = 4.0f},
+        {.Kp_x = 100.0f, .Kd_x = 4.0f, .Kp_z = 100.0f, .Kd_z = 4.0f},
     },
-    .Posctrl_stand = {0, 0.1, 2},
+    .Posctrl_stand = {0, 0, 0},
 
     // Squat状态参数;
-    .squat_x = {0.138, 0.138, -0.138, -0.138},
-    .squat_z = {0.0512, 0.0512, 0.0512, 0.0512},
+    // [Codex 修改] 低姿态离线初值，髋轴到足端球心 14 cm。X 在下蹲开始时采集。
+    .squat_x = {0},
+    .squat_z = {-0.14f, -0.14f, -0.14f, -0.14f},
     .squat_tm = 2.0f,
     .VMC_Swing_Squat = {
         {400, 1000, 0.5, 4000, 4000, 0.5, 0, 0},
@@ -67,6 +68,31 @@ action_param Action_Param = {
 };
 
 static float tick_start = 0; // 动作的开始时间(s)
+static bool low_posture;
+static Point keep_after_walk[4];
+
+bool Is_Low_Posture(void)
+{
+    return low_posture;
+}
+
+// [Codex 修改] 起立和下蹲复用直线轨迹和纯力矩控制，到点后继续跟踪终点。
+static void Track_Posture_Line(float t, float tm, const float x[4], const float z[4], const PD gains[4])
+{
+    const float u = tm > 0.0f ? fminf(t / tm, 1.0f) : 1.0f;
+    const float progress = u * u * (3.0f - 2.0f * u);
+    const float rate = tm > 0.0f ? 6.0f * u * (1.0f - u) / tm : 0.0f;
+    for (uint8_t i = 0; i < 4; ++i)
+    {
+        const Point start = Action_Param.Init_Pos[i];
+        Point position = line_Generator(i, start.x, start.z, x[i], z[i], 1.0f, progress);
+        Point velocity = {(x[i] - start.x) * rate, 0.0f, (z[i] - start.z) * rate};
+        Get_Now_Pos_Spd(i);
+        Coordinate_Transform(&position, &leg[i].Foot_Target.p, Euler_Angle.Pitch, &leg[i], i);
+        Coordinate_Transform(&velocity, &leg[i].Foot_Target.v, Euler_Angle.Pitch, &leg[i], i);
+        Apply_Foot_Target_Force(&leg[i], &gains[i]);
+    }
+}
 
 /**
  * @brief 从上电时的开始位置到站立位置
@@ -76,6 +102,7 @@ static float tick_start = 0; // 动作的开始时间(s)
  */
 void Stand_Up(float t, float tm, float *h)
 {
+    // [Codex 修改] 力控和位控的起立终点都取 -h[i]，位控贝塞尔的竖直偏移也按每条腿的站高换向。
     if (Action_Param.Launch_Flag == Launch)
     {
         for (int i = 0; i <= 3; i++)
@@ -86,24 +113,29 @@ void Stand_Up(float t, float tm, float *h)
         }
         Action_Param.Launch_Flag = Run;
     }
+    else if (Get_Now_Ctrl_State() == Force_Ctrl)
+    {
+        // 原力控调用留作对照，原先只在 t <= tm 时执行。
+        // line(0, Action_Param.Init_Pos[0].x, Action_Param.Init_Pos[0].z, 0, -h[0], tm, t, &Action_Param.VMC_Swing_Stand[0]);
+        // line(1, Action_Param.Init_Pos[1].x, Action_Param.Init_Pos[1].z, 0, -h[1], tm, t, &Action_Param.VMC_Swing_Stand[1]);
+        // line(2, Action_Param.Init_Pos[2].x, Action_Param.Init_Pos[2].z, 0, -h[2], tm, t, &Action_Param.VMC_Swing_Stand[2]);
+        // line(3, Action_Param.Init_Pos[3].x, Action_Param.Init_Pos[3].z, 0, -h[3], tm, t, &Action_Param.VMC_Swing_Stand[3]);
+
+        const float x[4] = {0};
+        const float z[4] = {-h[0], -h[1], -h[2], -h[3]};
+        Track_Posture_Line(t, tm, x, z, Action_Param.VMC_Swing_Stand);
+    }
     else
     {
         if (t <= tm)
         {
             // 旧动作参数以腿0、1为基准，腿2、3对应本机左侧。
-            if (Get_Now_Ctrl_State() == Force_Ctrl) // 力控
+            if (Get_Now_Ctrl_State() == Pos_Ctrl) // 位控
             {
-                line(0, Action_Param.Init_Pos[0].x, Action_Param.Init_Pos[0].z, 0, h[0], tm, t, &Action_Param.VMC_Swing_Stand[0]);
-                line(1, Action_Param.Init_Pos[1].x, Action_Param.Init_Pos[1].z, 0, h[1], tm, t, &Action_Param.VMC_Swing_Stand[1]);
-                line(2, Action_Param.Init_Pos[2].x, Action_Param.Init_Pos[2].z, 0, h[2], tm, t, &Action_Param.VMC_Swing_Stand[2]);
-                line(3, Action_Param.Init_Pos[3].x, Action_Param.Init_Pos[3].z, 0, h[3], tm, t, &Action_Param.VMC_Swing_Stand[3]);
-            }
-            else if (Get_Now_Ctrl_State() == Pos_Ctrl) // 位控
-            {
-                Bezier_Pos(0, Action_Param.Init_Pos[0].x, Action_Param.Init_Pos[0].z, 0, h[0], -0.05f, 0.068f, (0.05f + h[0]) / 2.0f, tm, t);
-                Bezier_Pos(1, Action_Param.Init_Pos[1].x, Action_Param.Init_Pos[1].z, 0, h[1], -0.05f, 0.068f, (0.05f + h[0]) / 2.0f, tm, t);
-                Bezier_Pos(2, Action_Param.Init_Pos[2].x, Action_Param.Init_Pos[2].z, 0, h[2], -0.05f, -0.068f, (0.05f + h[0]) / 2.0f, tm, t);
-                Bezier_Pos(3, Action_Param.Init_Pos[3].x, Action_Param.Init_Pos[3].z, 0, h[3], -0.05f, -0.068f, (0.05f + h[0]) / 2.0f, tm, t);
+                Bezier_Pos(0, Action_Param.Init_Pos[0].x, Action_Param.Init_Pos[0].z, 0, -h[0], 0.05f, 0.068f, -(0.05f + h[0]) / 2.0f, tm, t);
+                Bezier_Pos(1, Action_Param.Init_Pos[1].x, Action_Param.Init_Pos[1].z, 0, -h[1], 0.05f, 0.068f, -(0.05f + h[1]) / 2.0f, tm, t);
+                Bezier_Pos(2, Action_Param.Init_Pos[2].x, Action_Param.Init_Pos[2].z, 0, -h[2], 0.05f, -0.068f, -(0.05f + h[2]) / 2.0f, tm, t);
+                Bezier_Pos(3, Action_Param.Init_Pos[3].x, Action_Param.Init_Pos[3].z, 0, -h[3], 0.05f, -0.068f, -(0.05f + h[3]) / 2.0f, tm, t);
             }
         }
         else
@@ -129,22 +161,20 @@ void Squat_Down(float t, float tm, float *x, float *z)
             Get_Now_Pos_Spd(i);
             Euler_Update(&Euler_Angle);
             Coordinate_Transform(&leg[i].Foot.p, &Action_Param.Init_Pos[i], -Euler_Angle.Pitch, &leg[i], i);
+            x[i] = Action_Param.Init_Pos[i].x;
         }
         Action_Param.Launch_Flag = Run;
+    }
+    else if (Get_Now_Ctrl_State() == Force_Ctrl)
+    {
+        Track_Posture_Line(t, tm, x, z, Action_Param.VMC_Stance_Keep);
     }
     else
     {
         if (t <= tm)
         {
             // 旧动作参数以腿0、1为基准，腿2、3对应本机左侧。
-            if (Get_Now_Ctrl_State() == Force_Ctrl) // 力控
-            {
-                line(0, Action_Param.Init_Pos[0].x, Action_Param.Init_Pos[0].z, x[0], z[0], tm, t, &Action_Param.VMC_Swing_Squat[0]);
-                line(1, Action_Param.Init_Pos[1].x, Action_Param.Init_Pos[1].z, x[1], z[1], tm, t, &Action_Param.VMC_Swing_Squat[1]);
-                line(2, Action_Param.Init_Pos[2].x, Action_Param.Init_Pos[2].z, x[2], z[2], tm, t, &Action_Param.VMC_Swing_Squat[2]);
-                line(3, Action_Param.Init_Pos[3].x, Action_Param.Init_Pos[3].z, x[3], z[3], tm, t, &Action_Param.VMC_Swing_Squat[3]);
-            }
-            else if (Get_Now_Ctrl_State() == Pos_Ctrl) // 位控
+            if (Get_Now_Ctrl_State() == Pos_Ctrl) // 位控
             {
                 line_Pos(0, Action_Param.Init_Pos[0].x, Action_Param.Init_Pos[0].z, x[0], z[0], tm, t);
                 line_Pos(1, Action_Param.Init_Pos[1].x, Action_Param.Init_Pos[1].z, x[1], z[1], tm, t);
@@ -252,9 +282,9 @@ void Keep_All_Leg(float X0, float X1, float X2, float X3, float Z0, float Z1, fl
         for (int i = 0; i < 4; i++)
         {
             Get_Now_Pos_Spd(i);
-            PD_Control(&Stance[i], &leg[i].Foot_Target.p, &leg[i].Foot.p, &leg[i].VMC_Output_Force);
-            VMC_Jacobi_Matrix(&leg[i], &leg[i].const_param, &leg[i].VMC_Output_Force, &leg[i].Motor_Torque);
-            Set_Motor_Target_Torque(&leg[i]);
+            // [Codex 修改] 保持使用固定足端，清掉上一动作的目标速度。
+            leg[i].Foot_Target.v = (Point){0};
+            Apply_Foot_Target_Force(&leg[i], &Stance[i]);
         }
     }
     else
@@ -302,24 +332,17 @@ bool Abs_Diff_Judge(float a, float b, float Max_Diff)
 
 bool Judge_Keep_State(void)
 {
-    bool state = false;
-    bool D0x = Abs_Diff_Judge(leg[0].Foot.p.x, 0, Action_Param.Max_Diff);
-    bool D0z = Abs_Diff_Judge(leg[0].Foot.p.x, Action_Param.stand_height[0], Action_Param.Max_Diff);
-    bool D1x = Abs_Diff_Judge(leg[1].Foot.p.x, 0, Action_Param.Max_Diff);
-    bool D1z = Abs_Diff_Judge(leg[1].Foot.p.x, Action_Param.stand_height[1], Action_Param.Max_Diff);
-    bool D2x = Abs_Diff_Judge(leg[2].Foot.p.x, 0, Action_Param.Max_Diff);
-    bool D2z = Abs_Diff_Judge(leg[2].Foot.p.x, Action_Param.stand_height[2], Action_Param.Max_Diff);
-    bool D3x = Abs_Diff_Judge(leg[3].Foot.p.x, 0, Action_Param.Max_Diff);
-    bool D3z = Abs_Diff_Judge(leg[3].Foot.p.x, Action_Param.stand_height[3], Action_Param.Max_Diff);
-    if ((D0x == true) && (D0z == true) && (D1x == true) && (D1z == true) && (D2x == true) && (D2z == true) && (D3x == true) && (D3z == true))
+    // [Codex 修改] 先把站立目标转到机身坐标，再逐腿比较 X 和 Z。旧代码在判断高度时也读了 X。
+    for (uint8_t i = 0; i < 4; ++i)
     {
-        state = true;
+        Point target = {0, 0, -Action_Param.stand_height[i]};
+        Point body_target = {0};
+        Coordinate_Transform(&target, &body_target, Euler_Angle.Pitch, &leg[i], i);
+        if (!Abs_Diff_Judge(leg[i].Foot.p.x, body_target.x, Action_Param.Max_Diff) ||
+            !Abs_Diff_Judge(leg[i].Foot.p.z, body_target.z, Action_Param.Max_Diff))
+            return false;
     }
-    else
-    {
-        state = false;
-    }
-    return state;
+    return true;
 }
 
 ////void Cross_Leg(uint8_t legid, float up, float s, float down, float t) // 跨腿
@@ -366,32 +389,13 @@ bool Judge_Keep_State(void)
 /* ---------------------------------------状态机----------------------------------------- */
 
 /* ---------------------------------------启动------------------------------------------ */
-//start状态当前用于测试使用，原工程strat为控  11.17
+// [Codex 修改] 恢复参考工程的空 Start 回调，由外部提交 Stand 请求。
+// 原工程strat为空，什么都没写  11.17
 void start_enter(void)
 {
-    Action_Param.Launch_Flag = Launch;
-    SetDogChangeAble(DISABLE); // 动作完成前禁止切换状态
-    motor[1].K_p = 0.0f;
-    motor[1].K_w = 0.0f;
-    motor[0].K_p = 0.0f;
-    motor[0].K_w = 0.0f;
-    GetTick();
-    // Change_Dog_Pitch_State(Follow_Ground);
-    //设置参考系，传入腿的id
-    Change_Single_Pitch_State(Follow_Dog, 0);
-    //读取当前足端的坐标，里面是正解，已经把当前坐标设置到 leg[0].Foot.p
-    Get_Now_Pos_Spd(0);
-    //作为动作的初始点
-    Action_Param.Init_Pos[0] = leg[0].Foot.p;
-    tick_start = Time_Points_Param.Now_Tick; // 获取当前时间
-    // Set_All_Motor_Param(&Action_Param.Posctrl_keep);
 }
 void start_run(void)
 {
-    GetTick();
-    float t = Time_Points_Param.Now_Tick - tick_start;
-    line(0,Action_Param.Init_Pos[0].x,Action_Param.Init_Pos[0].z,
-        Action_Param.Init_Pos[0].x + 0.05f,Action_Param.Init_Pos[0].z,2.0f,t,&Action_Param.VMC_Swing_Stand[0]);
 }
 
 void start_exit(void)
@@ -401,36 +405,48 @@ void start_exit(void)
 /* ---------------------------------------保持------------------------------------------ */
 void keep_enter()
 {
-    Action_Param.Launch_Flag = Launch;
-    SetDogChangeAble(DISABLE); // 动作完成前禁止切换状态
-    GetTick();
-    Change_Dog_Pitch_State(Follow_Ground);
-    tick_start = Time_Points_Param.Now_Tick; // 获取当前时间
+    // [Codex 修改] 保持沿用起立的机身坐标和纯力矩模式。
+    Change_Dog_Pitch_State(Follow_Dog);
     Set_All_Motor_Param(&Action_Param.Posctrl_keep);
+    if (GetLastDogState() == Walk)
+    {
+        // [Codex 修改] 收步后锁存一次实际足端，后续保持目标固定。
+        for (uint8_t i = 0; i < 4; ++i)
+        {
+            Get_Now_Pos_Spd(i);
+            keep_after_walk[i] = leg[i].Foot.p;
+        }
+    }
 }
 extern float data2send[10];
 
 void keep_run()
 {
-    GetTick();
-    float t = Time_Points_Param.Now_Tick - tick_start;
-		if(Action_Param.keep_type == 0)
-		{
-			bool state = Judge_Keep_State();
-			if (t > (Action_Param.stand_tm / 2.0f)) // t>后面的东西必须和Stand_Up里面给的周期一样
-					state = true;
-			if (state == false)
-			{
-					Stand_Up(t, Action_Param.stand_tm / 2.0f, Action_Param.stand_height); // t>后面的东西必须和Stand_Up里面给的周期一样
-			}
-			else
-			{
-					Keep_All_Leg(0, 0, 0, 0,
-											 Action_Param.stand_height[0], Action_Param.stand_height[1],
-											 Action_Param.stand_height[2], Action_Param.stand_height[3], &Action_Param.VMC_Stance_Keep[0]);
-					SetDogChangeAble(ENABLE);
-			}
-		}
+    if (GetLastDogState() == Walk)
+    {
+        Keep_All_Leg(keep_after_walk[0].x, keep_after_walk[1].x, keep_after_walk[2].x, keep_after_walk[3].x,
+                     keep_after_walk[0].z, keep_after_walk[1].z, keep_after_walk[2].z, keep_after_walk[3].z,
+                     Action_Param.VMC_Stance_Keep);
+        SetDogChangeAble(ENABLE);
+        return;
+    }
+    if (low_posture)
+    {
+        Keep_All_Leg(Action_Param.squat_x[0], Action_Param.squat_x[1], Action_Param.squat_x[2], Action_Param.squat_x[3],
+                     Action_Param.squat_z[0], Action_Param.squat_z[1], Action_Param.squat_z[2], Action_Param.squat_z[3],
+                     Action_Param.VMC_Stance_Keep);
+        SetDogChangeAble(ENABLE);
+        return;
+    }
+    // [Codex 修改] 两种保持方式都用负 Z 站高；按实测 X 保持时，左侧两腿直接沿用各自的 X。
+    if (Action_Param.keep_type == 0)
+    {
+        Keep_All_Leg(0, 0, 0, 0,
+                     -Action_Param.stand_height[0], -Action_Param.stand_height[1],
+                     -Action_Param.stand_height[2], -Action_Param.stand_height[3],
+                     Action_Param.VMC_Stance_Keep);
+        SetDogChangeAble(ENABLE);
+    }
 		else if(Action_Param.keep_type == 1)
 		{
 			for (int i = 0; i <= 3; i++)
@@ -439,9 +455,9 @@ void keep_run()
 					Coordinate_Transform(&leg[i].Foot.p, &Action_Param.Init_Pos[i], -Euler_Angle.Pitch, &leg[i], i);
 			}
 			Keep_All_Leg(Action_Param.Init_Pos[0].x,  Action_Param.Init_Pos[1].x, 
-									-Action_Param.Init_Pos[2].x, -Action_Param.Init_Pos[3].x,
-									 Action_Param.stand_height[0], Action_Param.stand_height[1],
-									 Action_Param.stand_height[2], Action_Param.stand_height[3], &Action_Param.VMC_Stance_Keep[0]);
+									Action_Param.Init_Pos[2].x, Action_Param.Init_Pos[3].x,
+									 -Action_Param.stand_height[0], -Action_Param.stand_height[1],
+									 -Action_Param.stand_height[2], -Action_Param.stand_height[3], &Action_Param.VMC_Stance_Keep[0]);
 			SetDogChangeAble(ENABLE);
 		}
 }
@@ -449,56 +465,66 @@ void keep_run()
 /* ---------------------------------------下蹲----------------------------------------- */
 void squat_enter()
 {
+    // [Codex 修改] 下蹲与起立共用机身坐标和纯力矩控制。
+    low_posture = true;
+    Change_Ctrl_State(Force_Ctrl);
     Action_Param.Launch_Flag = Launch;
     SetDogChangeAble(DISABLE); // 动作完成前禁止切换状态
     GetTick();
-    Change_Dog_Pitch_State(Follow_Ground);
+    Change_Dog_Pitch_State(Follow_Dog);
     tick_start = Time_Points_Param.Now_Tick; // 获取当前时间
-    Set_All_Motor_Param(&Action_Param.Posctrl_Squat);
+    Set_All_Motor_Param(&Action_Param.Posctrl_keep);
 }
 
 void squat_run() // 执行动作
 {
     GetTick();
-    if (leg[0].ctrl_state == Pos_Ctrl)
+    const float t = Time_Points_Param.Now_Tick - tick_start;
+    Squat_Down(t, Action_Param.squat_tm, Action_Param.squat_x, Action_Param.squat_z);
+    if (t < Action_Param.squat_tm)
+        return;
+
+    // 两种姿态的目标高度只差 7.5 mm，下蹲用 3 mm 到位阈值。
+    const float squat_tolerance = 0.003f;
+    for (uint8_t i = 0; i < 4; ++i)
     {
-        Change_Ctrl_State(Force_Ctrl);
+        if (!Abs_Diff_Judge(leg[i].Foot.p.x, Action_Param.squat_x[i], squat_tolerance) ||
+            !Abs_Diff_Judge(leg[i].Foot.p.z, Action_Param.squat_z[i], squat_tolerance))
+            return;
     }
-    float t = Time_Points_Param.Now_Tick - tick_start;
-    if (t <= Action_Param.squat_tm)
-        Squat_Down(t, Action_Param.squat_tm, Action_Param.squat_x, Action_Param.squat_z);
-    if (t > Action_Param.squat_tm)
-    {
-        Keep_All_Leg(Action_Param.squat_x[0], Action_Param.squat_x[1],
-                     Action_Param.squat_x[2], Action_Param.squat_x[3],
-                     Action_Param.squat_z[0], Action_Param.squat_z[1],
-                     Action_Param.squat_z[2], Action_Param.squat_z[3],
-                     &Action_Param.VMC_Stance_Keep[0]); // 改位控
-        SetDogChangeAble(ENABLE);
-    }
+    Action_Param.Launch_Flag = Finish;
+    ChangeDogState(Keep);
+    SetDogChangeAble(ENABLE);
 }
 
 /* ---------------------------------------站立------------------------------------------ */
 
 void stand_enter(void) // 切换到stand状态时执行一次
 {
-    if (leg[0].ctrl_state == Pos_Ctrl)
-    {
-        Change_Ctrl_State(Force_Ctrl);
-    }
+    // [Codex 修改] 首次四腿起立使用机身坐标，电机内置 K_p/K_w 置零。
+    low_posture = false;
+    Change_Ctrl_State(Force_Ctrl);
 
     Action_Param.Launch_Flag = Launch;
     SetDogChangeAble(DISABLE); // 动作完成前禁止切换状态
     GetTick();
     tick_start = Time_Points_Param.Now_Tick; // 获取当前时间
     Set_All_Motor_Param(&Action_Param.Posctrl_stand);
-    Change_Dog_Pitch_State(Follow_Ground);
+    Change_Dog_Pitch_State(Follow_Dog);
 }
 void stand_run(void) // 执行动作
 {
     GetTick();
     float t = Time_Points_Param.Now_Tick - tick_start;
     Stand_Up(t, Action_Param.stand_tm, Action_Param.stand_height);
+    // [Codex 修改] 时间到且四脚实测到位，才交给 Keep 持续保持。
+    //增加了切换条件，原来没有
+    if (t >= Action_Param.stand_tm && Judge_Keep_State())
+    {
+        Action_Param.Launch_Flag = Finish;
+        ChangeDogState(Keep);
+        SetDogChangeAble(ENABLE);
+    }
 }
 
 void stand_exit(void)

@@ -106,12 +106,19 @@ typedef struct
 } GaitParam;
 
 extern GaitParam gait_param;
+#ifdef __cplusplus
+extern "C" {
+#endif
 void Set_Target_Yaw(float Target_Yaw);
 void Set_Walk_Dire(dire_state Dire);
 void Set_Walk_Length(float Walk_Length);
+void Request_Walk_Stop(void);
 void Pitch_Pos_Offest(Euler *Euler, GaitParam *gait_param);
 void Yaw_Pos_Crol(Euler *Euler, GaitParam *gait_param, float Max_Changable_Step_Length);
 void Set_Turning_Kp(float Kp);
 
 void Walk_Away_Posctrl(GaitParam *gait_param, action_param *Action_Param, Euler *Euler_Angle, float t);
+#ifdef __cplusplus
+}
+#endif
 #endif

@@ -15,6 +15,7 @@ extern "C"
 {
 #endif
 	
+#include <stdbool.h>
 #include "struct_typedef.h"
 
 #define MOTOR_COUNT 8U
@@ -91,6 +92,7 @@ void Set_All_Motor_Param(const struct Pos_motor *param);
 
 // void motor_task_init();
 uint8_t motor_task_init(void);
+bool motor_all_feedback_ready(void);
 void motor_task();
 //两个测试函数
 void motor_test(void);

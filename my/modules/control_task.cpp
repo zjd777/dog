@@ -16,7 +16,7 @@
 #include "tim.h"
 #include "imu.h"
 #include "fsm.h"                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              
-#include "obstacle_course.h"
+#include "walk.h"
 /**
  * @brief 1ms的回调函数
  * @return void
@@ -24,6 +24,112 @@
  
 bool control_system_init_bl;
 static bool imu_enabled;
+
+// [Codex 修改] CH5 为 SWA，CH6 为 SWB，CH2 为前后摇杆。SWA 第三档预留。
+enum RemoteInput : uint8_t
+{
+    RemoteHold = 1U << 0,
+    RemoteAllowWalk = 1U << 1,
+    RemoteNormalPosture = 1U << 2,
+    RemoteLowPosture = 1U << 3,
+    RemoteForward = 1U << 4,
+    RemoteBackward = 1U << 5,
+};
+
+static volatile uint8_t remote_input;
+
+static uint8_t read_remote_input()
+{
+    if (!SBUS_IsOnline())
+        return 0U;
+
+    const int16_t swa = g_sbus_channels[4];
+    const int16_t swb = g_sbus_channels[5];
+    const int16_t stick = g_sbus_channels[1] - 1500;
+    uint8_t input = 0U;
+    if (swb == 1000)
+        input |= RemoteHold;
+    else if (swb == 2000)
+        input |= RemoteAllowWalk;
+
+    if (swa == 1000)
+        input |= RemoteNormalPosture;
+    else if (swa == 1500)
+        input |= RemoteLowPosture;
+
+    if (stick >= 200)
+        input |= RemoteForward;
+    else if (stick <= -200)
+        input |= RemoteBackward;
+    return input;
+}
+
+// [Codex 修改] 状态请求与 DogFSM 在同一个 TIM3 节拍内处理。
+static void update_remote_state()
+{
+    static bool armed = false;
+    static bool saw_hold = false;
+    static uint32_t last_stick_tick;
+
+    const uint8_t input = remote_input;
+    const bool hold = (input & RemoteHold) != 0U;
+    const bool allow_walk = (input & RemoteAllowWalk) != 0U;
+    if ((!hold && !allow_walk) || !SBUS_IsOnline() || !motor_all_feedback_ready())
+    {
+        if (armed)
+        {
+            const Pos_motor zero_gains = {};
+            Set_All_Motor_Param(&zero_gains);
+            for (uint8_t id = 0; id < MOTOR_COUNT; ++id)
+                motor[id].target.T = 0.0f;
+            ResetDogFSM();
+        }
+        armed = false;
+        saw_hold = false;
+        return;
+    }
+
+    const bool low_requested = (input & RemoteLowPosture) != 0U;
+    const bool posture_selected = (input & (RemoteNormalPosture | RemoteLowPosture)) != 0U;
+    const bool stick_moved = (input & (RemoteForward | RemoteBackward)) != 0U;
+    if (!armed)
+    {
+        if (saw_hold && allow_walk && !stick_moved && posture_selected)
+        {
+            armed = true;
+            ChangeDogState(Stand);
+        }
+        saw_hold = hold;
+        return;
+    }
+
+    const uint32_t now = HAL_GetTick();
+    if (stick_moved)
+        last_stick_tick = now;
+
+    const bool change_posture = posture_selected && low_requested != Is_Low_Posture();
+    const dire_state direction = (input & RemoteBackward) != 0U ? Back : Front;
+    switch (GetNowDogState())
+    {
+    case Keep:
+        if (change_posture)
+            ChangeDogState(low_requested ? Squat : Stand);
+        else if (allow_walk && posture_selected && stick_moved)
+        {
+            Set_Walk_Dire(direction);
+            ChangeDogState(Walk);
+        }
+        break;
+    case Walk:
+        if (hold || !posture_selected || change_posture ||
+            (!stick_moved && now - last_stick_tick >= 150U) ||
+            (stick_moved && direction != gait_param.Dire))
+            Request_Walk_Stop();
+        break;
+    default:
+        break;
+    }
+}
 
 void Task1ms_Callback(){
 	
@@ -76,8 +182,7 @@ void control_task()
         IMU_Update();
 
     SBUS_Handle();
-    single_leg_remote_test();
-    // GamePad_Control_Obs();
+    remote_input = read_remote_input();
 }
 
 
@@ -92,9 +197,9 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)
     if (htim->Instance == TIM3)     //有关状态机的切换tim3
     {
         Euler_Update(&Euler_Angle);
-        //状态的执行和切换函数，切换请求再遥控那一部分
+        update_remote_state();
         DogFSM();
-    /* 每 3 ms 进入一次，预留状态机调度入口。 */
+        /* 每 3 ms 执行一次动作状态机。 */
     }
     else if (htim->Instance == TIM7)
     {
