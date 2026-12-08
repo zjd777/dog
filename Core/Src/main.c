@@ -101,8 +101,9 @@ int main(void)
   MX_USART1_UART_Init();
   MX_TIM3_Init();
   /* USER CODE BEGIN 2 */
-  // [Codex 修改] 先接通八台反馈。采集参考前，四条腿须摆在机械标记位置。
-  if (control_task_init(false) == 0U)
+  //上电先保持机身静止，完成 BMI088 零偏校准后再初始化八台电机。
+  // 采集参考前，四条腿须摆在机械标记位置。
+  if (control_task_init(true) == 0U)
   {
     Error_Handler();
   }
@@ -110,19 +111,7 @@ int main(void)
   leg_init();                                       //给腿设参数
   
   bool leg_reference_ready = false;
-  // HAL_Delay(2000);
 
-    // while(BMI088_init())
-    // {
-    //     ;
-    // }
-    
-  // 电机力矩测试仅由TIM8发送，避免足端控制覆盖测试目标。
-  // start_enter();
-  // __HAL_TIM_SET_COUNTER(&htim3, 0);                // 清零计数器
-  // __HAL_TIM_CLEAR_FLAG(&htim3, TIM_FLAG_UPDATE);  // 清除残留更新标志
-  // HAL_TIM_Base_Start_IT(&htim3);
-  // motor_test();
 
   /* USER CODE END 2 */
 
