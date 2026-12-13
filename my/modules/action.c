@@ -21,6 +21,10 @@
 // #include "A1_motor.h"
 #include "pos_ctrl.h"
 
+/* [Codex 修改] 水平地面四脚承重试验，Z 向上为正。 */
+// #define STAND_FEEDFORWARD_Z (-15.0f * 9.81f / 4.0f)
+#define STAND_FEEDFORWARD_Z 0
+
 action_param Action_Param = {
 
     // 全状态通用参数
@@ -42,14 +46,15 @@ action_param Action_Param = {
 		
     // Stand状态参数
 //    .stand_height = {0.2, 0.2, 0.2, 0.2},
-		.stand_height = {0.1475, 0.1475, 0.1475, 0.1475},
+		.stand_height = {0.30f, 0.30f, 0.30f, 0.30f}, // [Codex 修改] 髋轴到足端球心的竖直距离，单位 m。
 
-    .stand_tm = 2.0f,
+    .stand_tm = 4.0f,
+    // [Codex 修改] 起立和正常保持共用四脚承重前馈。
     .VMC_Swing_Stand = {
-        {.Kp_x = 100.0f, .Kd_x = 4.0f, .Kp_z = 100.0f, .Kd_z = 4.0f},
-        {.Kp_x = 100.0f, .Kd_x = 4.0f, .Kp_z = 100.0f, .Kd_z = 4.0f},
-        {.Kp_x = 100.0f, .Kd_x = 4.0f, .Kp_z = 100.0f, .Kd_z = 4.0f},
-        {.Kp_x = 100.0f, .Kd_x = 4.0f, .Kp_z = 100.0f, .Kd_z = 4.0f},
+        {.Kp_x = 100.0f, .Kd_x = 4.0f, .Kp_z = 300.0f, .Kd_z = 4.0f, .Feedforward_z = STAND_FEEDFORWARD_Z},
+        {.Kp_x = 100.0f, .Kd_x = 4.0f, .Kp_z = 300.0f, .Kd_z = 4.0f, .Feedforward_z = STAND_FEEDFORWARD_Z},
+        {.Kp_x = 100.0f, .Kd_x = 4.0f, .Kp_z = 300.0f, .Kd_z = 4.0f, .Feedforward_z = STAND_FEEDFORWARD_Z},
+        {.Kp_x = 100.0f, .Kd_x = 4.0f, .Kp_z = 300.0f, .Kd_z = 4.0f, .Feedforward_z = STAND_FEEDFORWARD_Z},
     },
     .Posctrl_stand = {0, 0, 0},
 
@@ -90,7 +95,8 @@ static void Track_Posture_Line(float t, float tm, const float x[4], const float 
         Get_Now_Pos_Spd(i);
         Coordinate_Transform(&position, &leg[i].Foot_Target.p, Euler_Angle.Pitch, &leg[i], i);
         Coordinate_Transform(&velocity, &leg[i].Foot_Target.v, Euler_Angle.Pitch, &leg[i], i);
-        Apply_Foot_Target_Force(&leg[i], &gains[i]);
+        // [Codex 修改] 支撑前馈随起立轨迹平滑增加。
+        Apply_Foot_Target_Force(&leg[i], &gains[i], progress);
     }
 }
 
@@ -265,7 +271,8 @@ void Cross_leg(float t)
 }
 
 
-void Keep_All_Leg(float X0, float X1, float X2, float X3, float Z0, float Z1, float Z2, float Z3, PD *Stance)
+void Keep_All_Leg(float X0, float X1, float X2, float X3, float Z0, float Z1, float Z2, float Z3, const PD *Stance,
+                  float feedforward_scale)
 {
     Point p[4] = {{X0, 0, Z0},
                   {X1, 0, Z1},
@@ -284,7 +291,7 @@ void Keep_All_Leg(float X0, float X1, float X2, float X3, float Z0, float Z1, fl
             Get_Now_Pos_Spd(i);
             // [Codex 修改] 保持使用固定足端，清掉上一动作的目标速度。
             leg[i].Foot_Target.v = (Point){0};
-            Apply_Foot_Target_Force(&leg[i], &Stance[i]);
+            Apply_Foot_Target_Force(&leg[i], &Stance[i], feedforward_scale);
         }
     }
     else
@@ -422,11 +429,14 @@ extern float data2send[10];
 
 void keep_run()
 {
+    // [Codex 修改] 正常保持沿用起立增益，避免切换时纠偏力突变。
+    const PD *gains = low_posture ? Action_Param.VMC_Stance_Keep : Action_Param.VMC_Swing_Stand;
+
     if (GetLastDogState() == Walk)
     {
         Keep_All_Leg(keep_after_walk[0].x, keep_after_walk[1].x, keep_after_walk[2].x, keep_after_walk[3].x,
                      keep_after_walk[0].z, keep_after_walk[1].z, keep_after_walk[2].z, keep_after_walk[3].z,
-                     Action_Param.VMC_Stance_Keep);
+                     gains, 0.0f);
         SetDogChangeAble(ENABLE);
         return;
     }
@@ -434,7 +444,7 @@ void keep_run()
     {
         Keep_All_Leg(Action_Param.squat_x[0], Action_Param.squat_x[1], Action_Param.squat_x[2], Action_Param.squat_x[3],
                      Action_Param.squat_z[0], Action_Param.squat_z[1], Action_Param.squat_z[2], Action_Param.squat_z[3],
-                     Action_Param.VMC_Stance_Keep);
+                     gains, 0.0f);
         SetDogChangeAble(ENABLE);
         return;
     }
@@ -444,7 +454,7 @@ void keep_run()
         Keep_All_Leg(0, 0, 0, 0,
                      -Action_Param.stand_height[0], -Action_Param.stand_height[1],
                      -Action_Param.stand_height[2], -Action_Param.stand_height[3],
-                     Action_Param.VMC_Stance_Keep);
+                     gains, 1.0f);
         SetDogChangeAble(ENABLE);
     }
 		else if(Action_Param.keep_type == 1)
@@ -457,7 +467,7 @@ void keep_run()
 			Keep_All_Leg(Action_Param.Init_Pos[0].x,  Action_Param.Init_Pos[1].x, 
 									Action_Param.Init_Pos[2].x, Action_Param.Init_Pos[3].x,
 									 -Action_Param.stand_height[0], -Action_Param.stand_height[1],
-									 -Action_Param.stand_height[2], -Action_Param.stand_height[3], &Action_Param.VMC_Stance_Keep[0]);
+										 -Action_Param.stand_height[2], -Action_Param.stand_height[3], gains, 1.0f);
 			SetDogChangeAble(ENABLE);
 		}
 }

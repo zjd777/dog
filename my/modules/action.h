@@ -66,7 +66,8 @@ void Stand_Up(float t, float tm, float *h);
 void Squat_Down(float t, float tm, float *x, float *z);
 bool Abs_Diff_Judge(float a, float b, float Max_Diff);
 bool Judge_Keep_State(void);
-void Keep_All_Leg(float X0, float X1, float X2, float X3, float Z0, float Z1, float Z2, float Z3, PD *Stance);
+void Keep_All_Leg(float X0, float X1, float X2, float X3, float Z0, float Z1, float Z2, float Z3, const PD *Stance,
+                  float feedforward_scale);
 void Keep_One_Leg(uint8_t legid, float X, float Z, PD *Stance);
 
 #endif

@@ -20,6 +20,11 @@ extern "C"
 
 #define MOTOR_COUNT 8U
 
+/* [Codex 修改] 1 为单腿遥控复测，0 恢复八电机四足启动。 */
+#ifndef SINGLE_LEG_REMOTE_TEST
+#define SINGLE_LEG_REMOTE_TEST 0
+#endif
+
 /* 上层统一使用减速器输出端的 rad、rad/s、N·m，槽号不是通信 ID。 */
 typedef struct
 {
@@ -40,7 +45,7 @@ typedef struct
  * K_p约0~1025.72 N·m/rad，K_w约0~1025.72 N·m/(rad/s)。
  * 厂家最大输出力矩23.7 N·m、最高转速30 rad/s（24V），非持续同时工作点。
  * 当前遥控测试：W限±0.5 rad/s，ID0/1的T限±0.9/±0.8 N·m，内置增益均为0。
- * 装腿后关节角约束：髋[-90,+110]°，相对膝[-150,+30]°；须经标定转换到P。
+ * 逆解关节角约束：髋[-90,+110]°，相对膝[-170,+30]°；须经标定转换到P。
  * 上述协议范围、关节角约束是说明，本结构体及发送层不自动实施限幅。
  */
 typedef struct

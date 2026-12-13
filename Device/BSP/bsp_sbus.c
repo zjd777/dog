@@ -19,11 +19,19 @@ uint8_t failsafe_status = SBUS_SIGNAL_FAILSAFE;
 
 uint8_t sbus_data[SBUS_RECV_MAX] = {0};
 int16_t g_sbus_channels[18] = {0};
+// 仅有效帧可以触发急停，后续帧和串口错误都不清除锁存。
+volatile uint8_t emergency_stop_latched = 0U;
 //最近完整帧的接收时间
 static volatile uint32_t sbus_last_rx_tick = 0;
 static volatile uint8_t sbus_frame_ok = 0;   //帧是否报告正常
 volatile uint32_t sbus_uart_error_count = 0U;
 volatile uint32_t sbus_uart_last_error = 0U;
+
+// SWC 接 CH7，中断和主循环共用同一套原始位映射。
+static uint16_t swc_raw(const uint8_t *frame)
+{
+    return ((frame[9] >> 2) | (frame[10] << 6)) & 0x07FFU;
+}
 
 // Parses SBUS data into channel values  解析SBUS的数据，转化成通道数值。
 static int SBUS_Parse_Data(void)
@@ -34,7 +42,7 @@ static int SBUS_Parse_Data(void)
     g_sbus_channels[3]  = ((sbus_data[5] >> 1 | sbus_data[6] << 7) & 0x07FF);
     g_sbus_channels[4]  = ((sbus_data[6] >> 4 | sbus_data[7] << 4) & 0x07FF);
     g_sbus_channels[5]  = ((sbus_data[7] >> 7 | sbus_data[8] << 1 | sbus_data[9] << 9) & 0x07FF);
-    g_sbus_channels[6]  = ((sbus_data[9] >> 2 | sbus_data[10] << 6) & 0x07FF);
+    g_sbus_channels[6]  = swc_raw(sbus_data);
     g_sbus_channels[7]  = ((sbus_data[10] >> 5 | sbus_data[11] << 3) & 0x07FF);
     g_sbus_channels[8]  = ((sbus_data[12] | sbus_data[13] << 8) & 0x07FF);
     g_sbus_channels[9]  = ((sbus_data[13] >> 3 | sbus_data[14] << 5) & 0x07FF);
@@ -100,6 +108,9 @@ void SBUS_Reveive(uint8_t data)
             sbus_new_cmd = 1;
             sbus_last_rx_tick = HAL_GetTick();
             sbus_frame_ok =((inBuffer[23] & ((1U << 2) | (1U << 3))) == 0U);
+            // 双档 SWC 高档急停，原始中点 992 对应通道值 1500。
+            if (sbus_frame_ok && swc_raw(inBuffer) > 992U)
+                emergency_stop_latched = 1U;
         }
     }
 }
@@ -129,14 +140,14 @@ void HAL_UART_ErrorCallback(UART_HandleTypeDef *huart)
 
 // SBUS receives and processes data handle  SBUS接收处理数据句柄
 //放到单独的一个线程里去处理接受一个帧的数据
-void SBUS_Handle(void)
+uint8_t SBUS_Handle(void)
 {
     if (sbus_new_cmd)
     {
         //解析通道数据
         int res = SBUS_Parse_Data();
         sbus_new_cmd = 0;
-        if (res) return;
+        if (res) return 0U;
         #if SBUS_ALL_CHANNELS
         printf("%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d\r\n",
                g_sbus_channels[0], g_sbus_channels[1], g_sbus_channels[2],
@@ -154,7 +165,9 @@ void SBUS_Handle(void)
 		// 	   g_sbus_channels[9]);
         
         #endif
+        return 1U;
     }
+    return 0U;
 }
 
 uint8_t SBUS_IsOnline(void)

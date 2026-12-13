@@ -43,7 +43,7 @@ struct Remote_Info_Typedef
 
 extern Remote_Info_Typedef remote_ctrl;
 
-void remote_control_init();
+bool remote_control_init();
 
 
 #endif

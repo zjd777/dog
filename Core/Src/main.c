@@ -101,17 +101,17 @@ int main(void)
   MX_USART1_UART_Init();
   MX_TIM3_Init();
   /* USER CODE BEGIN 2 */
-  //上电先保持机身静止，完成 BMI088 零偏校准后再初始化八台电机。
+  // 四足模式上电先保持机身静止，完成 BMI088 零偏校准后再初始化八台电机。
   // 采集参考前，四条腿须摆在机械标记位置。
-  if (control_task_init(true) == 0U)
+  if (control_task_init(!SINGLE_LEG_REMOTE_TEST) == 0U)
   {
     Error_Handler();
   }
 
   leg_init();                                       //给腿设参数
-  
+#if !SINGLE_LEG_REMOTE_TEST
   bool leg_reference_ready = false;
-
+#endif
 
   /* USER CODE END 2 */
 
@@ -122,15 +122,17 @@ int main(void)
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */
+    #if !SINGLE_LEG_REMOTE_TEST
     // [Codex 修改] 四腿参考采集成功后才启动动作状态机。
     if (!leg_reference_ready && Leg_Initpos_Reset())
-    {
-      leg_reference_ready = true;
-      __HAL_TIM_SET_COUNTER(&htim3, 0);             // 清零计数器
-      __HAL_TIM_CLEAR_FLAG(&htim3, TIM_FLAG_UPDATE);    // 清除残留更新标志
-      if (HAL_TIM_Base_Start_IT(&htim3) != HAL_OK)
-        Error_Handler();
-    }
+      {
+        leg_reference_ready = true;
+        __HAL_TIM_SET_COUNTER(&htim3, 0);             // 清零计数器
+        __HAL_TIM_CLEAR_FLAG(&htim3, TIM_FLAG_UPDATE);    // 清除残留更新标志
+        if (HAL_TIM_Base_Start_IT(&htim3) != HAL_OK)
+          Error_Handler();
+      }
+#endif
     //控制入口
     control_task ();
   }

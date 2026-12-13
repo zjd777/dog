@@ -24,6 +24,12 @@
 #define CHANGE_TO_RADIAN (0.01745329251994f)
 #define PI 3.14159265f
 
+// 逆解和四足反馈保护共用的软件范围（rad），膝角相对大腿，端点允许取到。
+#define HIP_MIN_RAD  (-90.0f * CHANGE_TO_RADIAN)
+#define HIP_MAX_RAD  (110.0f * CHANGE_TO_RADIAN)
+#define KNEE_MIN_RAD (-170.0f * CHANGE_TO_RADIAN)
+#define KNEE_MAX_RAD (30.0f * CHANGE_TO_RADIAN)
+
 // 以机器狗自身朝前为准。腿号同时决定髋、膝电机 ID（2 * 腿号及其后一号）。
 typedef enum
 {
@@ -195,7 +201,7 @@ void Foot_Convert_To_Motor(Param *param, foot *Foot, Kine *Joint, Kine *Motor);
 bool Leg_Initpos_Reset(void);
 void leg_init(void);
 void Set_Motor_Target_Torque(LEG *leg);
-void Apply_Foot_Target_Force(LEG *leg, const PD *gains);
+void Apply_Foot_Target_Force(LEG *leg, const PD *gains, float feedforward_scale);
 void Set_Motor_Target_Pos(LEG *leg);
 void Get_Now_Pos_Spd(uint8_t legid);
 
@@ -211,7 +217,9 @@ void Bezier_Trans_Inv(uint8_t legid, Point *Foot, Point *Bezier, float Delta_x, 
 void line(uint8_t legid, float start_x, float start_z, float end_x, float end_z, float T, float t, PD *Swing);
 void Cycloid(uint8_t legid, float start_x, float start_z, float end_x, float max_z, float T, float t, PD *Swing);
 void Bezier(uint8_t legid, float start_x, float start_z, float end_x, float end_z, float max_z, float Delta_x, float Delta_z, float T, float t, PD *Swing);
-void Bezier_Stance(uint8_t legid, float start_x, float start_z, float end_x, float end_z, float max_z, float Delta_x, float Delta_z, float T, float t, PD *Stance);
+void Bezier_Stance(uint8_t legid, float start_x, float start_z, float end_x, float end_z,
+                   float max_z, float Delta_x, float Delta_z, float T, float t,
+                   const PD *Stance, float feedforward_scale);
 
 float VMC_Filter(float Input_Value, float filter_buf[], float Max_AMP, float first_order_value, float first_order_last_value);
 void ano_tc(void);

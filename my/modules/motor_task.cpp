@@ -22,11 +22,14 @@ Class_Motor_YS motor_YS[8];
 Motor_Control motor[MOTOR_COUNT] = {};
 // motor_control_text使用的测试槽：0为髋电机，1为膝电机。
 static constexpr float motor_ys_gear_ratio = 6.33f;
-/////测试的参数
+/////测试的参数  
+//本工程可见，再编译时带入，运行时不可更改
 static constexpr uint8_t single_leg_id = 3;     //测试的腿的id
 static constexpr uint8_t single_leg_hip_id = 2U * single_leg_id;
 static constexpr uint8_t single_leg_knee_id = single_leg_hip_id + 1U;
 static constexpr uint8_t single_leg_motor_ids[] = {single_leg_hip_id, single_leg_knee_id};
+static constexpr uint8_t first_active_motor_id = SINGLE_LEG_REMOTE_TEST ? single_leg_hip_id : 0U;
+static constexpr uint8_t end_active_motor_id = SINGLE_LEG_REMOTE_TEST ? single_leg_knee_id + 1U : MOTOR_COUNT;
 static volatile uint32_t motor_feedback_tick[MOTOR_COUNT];
 //////////
 void motor_YS_Data_send(Class_Motor_YS *__motor_YS, const Motor_Control *data);
@@ -58,7 +61,7 @@ static void motor_rx_handler(UART_HandleTypeDef *uart, uint8_t *frame)
         return;
 
     const uint8_t id = frame[2] & 0x0FU;
-    if (id >= MOTOR_COUNT || motor_uart(id) != uart)
+    if (id < first_active_motor_id || id >= end_active_motor_id || motor_uart(id) != uart)
         return;
 
     motor_YS[id].UART_recv(frame);
@@ -98,6 +101,8 @@ bool motor_YS_Init(UART_HandleTypeDef *huart, Class_Motor_YS *__motor, uint8_t i
 
     while (!data->feedback_valid)
     {
+        if (emergency_stop_latched)
+            return false;
         if ((uint32_t)(HAL_GetTick() - start_tick) >= timeout_ms)
         {
             __motor->lose();  // 尝试发送失能帧
@@ -163,13 +168,31 @@ void motor_YS_Data_send(Class_Motor_YS *__motor_YS, const Motor_Control *data){
 // void motor_task_init(){
 uint8_t motor_task_init(void)
 {
-    USART_RX485_init(&huart2, motor_rx_handler);
-    USART_RX485_init(&huart3, motor_rx_handler);
-
-    // [Codex 修改] 默认等待 ID0～7 的首帧反馈，轮发也使用相同的 ID 范围。
-    for (uint8_t id = 0U; id < MOTOR_COUNT; ++id)
+    if (SINGLE_LEG_REMOTE_TEST)
     {
-        if (!motor_YS_Init(motor_uart(id), &motor_YS[id], id, &motor[id]))
+        USART_RX485_init(motor_uart(single_leg_hip_id), motor_rx_handler);
+    }
+    else
+    {
+        USART_RX485_init(&huart2, motor_rx_handler);
+        USART_RX485_init(&huart3, motor_rx_handler);
+    }
+
+    // [Codex 修改] 单腿复测只等待所选髋膝反馈，TIM8 使用同一 ID 范围。
+    for (uint8_t id = first_active_motor_id; id < end_active_motor_id; ++id)
+    {
+        const bool ready = motor_YS_Init(motor_uart(id), &motor_YS[id], id, &motor[id]);
+        // 初始化期间 TIM8 尚未启动，先逐台撤销已发出的使能。
+        if (emergency_stop_latched)
+        {
+            for (uint8_t active = first_active_motor_id; active <= id; ++active)
+            {
+                motor_YS[active].lose();
+                HAL_Delay(1);
+            }
+            return 0U;
+        }
+        if (!ready)
             return 0U;
     }
 
@@ -181,15 +204,24 @@ uint8_t motor_task_init(void)
  * @return void
  */
  //在这里面把数据处理好之后发给电机,再中断里被调用
-void motor_task(){
-    // [Codex 修改] 每个 TIM8 节拍发送一台，按 ID0～7 轮转。
-    static uint8_t id = 0U;
-    if (id == MOTOR_COUNT)
-        id = 0U;
-
-    motor_YS_Data_send(&motor_YS[id], &motor[id]);
-    motor_YS[id].UART_send();
-    id++;
+void motor_task()
+{
+#if SINGLE_LEG_REMOTE_TEST  //单腿测试
+    static constexpr uint8_t send_ids[][1] = {{single_leg_hip_id}, {single_leg_knee_id}};
+#else
+    // 每行对应 TIM8 的 1 ms，左列走 USART2，右列走 USART3，四拍轮完八台。
+    static constexpr uint8_t send_ids[][2] = {{0, 2}, {1, 3}, {6, 4}, {7, 5}};
+#endif
+    static uint8_t slot = 0;
+    for (uint8_t id : send_ids[slot])
+    {
+        // 急停直接覆盖发送源，后续控制计算无法重新写入使能、力矩或增益。
+        static const Motor_Control disabled = {};
+        motor_YS_Data_send(&motor_YS[id], emergency_stop_latched ? &disabled : &motor[id]);
+        motor_YS[id].UART_send();
+    }
+    if (++slot == sizeof(send_ids) / sizeof(send_ids[0]))
+        slot = 0;
 }
 
 
@@ -295,7 +327,7 @@ void single_leg_test(void)
     Param *param = &test_leg->const_param;
     if (!initialized)
     {
-        // 每次上电或复位前，必须人工对齐髋+60°、相对膝-120°的机械标记。
+        // 每次上电或复位前，须对齐 leg_init() 中参考姿态对应的机械标记。
         param->start_motor_Alpha = motor[single_leg_hip_id].measure.Pos;
         param->start_motor_Beta = motor[single_leg_knee_id].measure.Pos;
     }

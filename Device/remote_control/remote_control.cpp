@@ -9,6 +9,7 @@
  * 编码：UTF-8；原作者、版权声明和自动生成标记保留。
  */
 #include "remote_control.h"
+#include "bsp_sbus.h"
 #include "bsp_uart.h"
 #include "string.h"
 
@@ -34,15 +35,25 @@ void SBUS_TO_RC_Handle(UART_HandleTypeDef *Header, uint8_t *Buffer){
 }
 
 /**
- * @brief 遥控器接收初始化
- * @return void
+ * @brief 启动遥控接收，等待 SWA、SWB、SWC 都处于 1000 档。
+ * @return 串口接收启动失败时返回 false，档位就绪后返回 true。
  */
 // void remote_control_init(){
 //     USART_init(&huart5,SBUS_TO_RC_Handle);
 // }
-void remote_control_init()
+bool remote_control_init()
 {
-    HAL_UART_Receive_IT(&huart5, &RxTemp_2, 1);
+    if (HAL_UART_Receive_IT(&huart5, &RxTemp_2, 1U) != HAL_OK)
+        return false;
+
+    // 主控制循环尚未运行，等待期间在这里解码 SBUS 帧。遥控在控制前必须拨到对应的挡位
+    while (!SBUS_Handle() || !SBUS_IsOnline() ||
+           emergency_stop_latched || g_sbus_channels[4] != 1000 ||
+           g_sbus_channels[5] != 1000 || g_sbus_channels[6] != 1000)
+    {
+    }
+
+    return true;
 }
 
 void SBUS_TO_RC(volatile const uint8_t *sbus_buf, Remote_Info_Typedef  *__remote_ctrl)

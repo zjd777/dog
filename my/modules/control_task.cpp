@@ -38,6 +38,31 @@ enum RemoteInput : uint8_t
 
 static volatile uint8_t remote_input;
 
+// 四足模式首次越界后锁存到 MCU 复位，遥控重新解锁不会清除。
+volatile bool joint_limit_fault = false;
+volatile uint8_t joint_fault_id = 255U; // 首个越界电机的通信 ID，255 表示无故障。
+volatile float joint_fault_angle = 0.0f; // 越界时的关节角（度），膝角以大腿为基准。
+
+static bool joint_limits_ok()
+{
+    // Start 状态不执行动作，也要用标定后的最新反馈检查解锁姿态。
+    for (uint8_t i = 0; i < 4; ++i)
+    {
+        Get_Now_Pos_Spd(i);
+        const Order &angle = leg[i].Joint.Pos;
+        const bool hip_out = angle.Alpha < HIP_MIN_RAD || angle.Alpha > HIP_MAX_RAD;
+        const bool knee_out = angle.Beta < KNEE_MIN_RAD || angle.Beta > KNEE_MAX_RAD;
+        if (hip_out || knee_out)
+        {
+            joint_fault_id = 2U * i + (hip_out ? 0U : 1U);
+            joint_fault_angle = (hip_out ? angle.Alpha : angle.Beta) / CHANGE_TO_RADIAN;
+            joint_limit_fault = true;
+            return false;
+        }
+    }
+    return true;
+}
+
 static uint8_t read_remote_input()
 {
     if (!SBUS_IsOnline())
@@ -74,9 +99,9 @@ static void update_remote_state()
     const uint8_t input = remote_input;
     const bool hold = (input & RemoteHold) != 0U;
     const bool allow_walk = (input & RemoteAllowWalk) != 0U;
-    if ((!hold && !allow_walk) || !SBUS_IsOnline() || !motor_all_feedback_ready())
+    if (!motor_all_feedback_ready() || !joint_limits_ok() || (!hold && !allow_walk) || !SBUS_IsOnline())
     {
-        if (armed)
+        if (armed || joint_limit_fault)
         {
             const Pos_motor zero_gains = {};
             Set_All_Motor_Param(&zero_gains);
@@ -162,7 +187,8 @@ uint8_t control_task_init(bool enable_imu)
     if (enable_imu && !IMU_Init())
         return 0U;
 
-    remote_control_init();
+    if (!remote_control_init())
+        return 0U;
     if (motor_task_init() == 0U)
         return 0U;
     imu_enabled = enable_imu;
@@ -182,7 +208,11 @@ void control_task()
         IMU_Update();
 
     SBUS_Handle();
-    remote_input = read_remote_input();
+    // [Codex 修改] 单腿复测沿用原入口，目标力矩由该测试函数写入。
+    if (SINGLE_LEG_REMOTE_TEST)
+        single_leg_remote_test();
+    else
+        remote_input = read_remote_input();
 }
 
 
@@ -194,8 +224,17 @@ void control_task()
 
 void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)
 {
-    if (htim->Instance == TIM3)     //有关状态机的切换tim3
+    if (!SINGLE_LEG_REMOTE_TEST && htim->Instance == TIM3)     //有关状态机的切换tim3
     {
+        // SWC 优先于关节保护，TIM8 独立轮发失能帧。
+        if (emergency_stop_latched)
+        {
+            ResetDogFSM();
+            return;
+        }
+        // 锁存后停止动作更新，TIM8 继续轮发清零后的指令。
+        if (joint_limit_fault)
+            return;
         Euler_Update(&Euler_Angle);
         update_remote_state();
         DogFSM();

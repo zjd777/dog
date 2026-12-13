@@ -269,10 +269,7 @@ static bool Kinematic_Inversion_Update(Param *param, foot *Foot, Kine *Joint)
 {
     const float L1 = param->rod[0];
     const float L2 = param->rod[1];
-    const float hip_min = -90.0f * CHANGE_TO_RADIAN;
-    const float hip_max = 110.0f * CHANGE_TO_RADIAN;
-    const float knee_min = -5.0f * PI / 6.0f;
-    const float knee_max = PI / 6.0f;
+    //限位，大腿和小腿的
     const float roundoff = 8.0f * FLT_EPSILON;
     float cosine = (Foot->p.x * Foot->p.x + Foot->p.z * Foot->p.z -
                     L1 * L1 - L2 * L2) / (2.0f * L1 * L2);
@@ -295,11 +292,11 @@ static bool Kinematic_Inversion_Update(Param *param, foot *Foot, Kine *Joint)
             continue;
         float q1 = atan2f(Foot->p.x, -Foot->p.z) -
                    atan2f(L2 * sinf(q2), L1 + L2 * cosf(q2));
-        if (q1 < hip_min - roundoff || q1 > hip_max + roundoff ||
-            q2 < knee_min - roundoff || q2 > knee_max + roundoff)
+        if (q1 < HIP_MIN_RAD - roundoff || q1 > HIP_MAX_RAD + roundoff ||
+            q2 < KNEE_MIN_RAD - roundoff || q2 > KNEE_MAX_RAD + roundoff)
             continue;
-        q1 = fminf(hip_max, fmaxf(hip_min, q1));
-        q2 = fminf(knee_max, fmaxf(knee_min, q2));
+        q1 = fminf(HIP_MAX_RAD, fmaxf(HIP_MIN_RAD, q1));
+        q2 = fminf(KNEE_MAX_RAD, fmaxf(KNEE_MIN_RAD, q2));
 
         const float delta1 = q1 - Joint->Pos.Alpha;
         const float delta2 = q2 - Joint->Pos.Beta;
@@ -512,58 +509,55 @@ bool Leg_Initpos_Reset(void)
 void leg_init() // 更换电机只需改此部分
 {
     LegId id;
-    // 腿0：手动参考姿态约为髋+60°、相对膝-120°，ID0/1分别为髋/膝。
+    // [Codex 修改] 电机参考初值取本次标定读数，四足上电时由 Leg_Initpos_Reset() 重新采集。
+    // 腿0：ID0/1分别为髋/膝。
     //只是告了，对应关系
     id = Leg_Front_Right;
     leg[id].const_param.motor_Alpha_id = 0;
     leg[id].const_param.motor_Alpha_dir = 1;   //方向 1 正 ，0 不输出力矩 -1反
-    leg[id].const_param.start_Alpha = 60.0f * CHANGE_TO_RADIAN;
-    leg[id].const_param.start_motor_Alpha = 0.0717615187f;   // 此姿态下ID0的反馈位置
+    leg[id].const_param.start_motor_Alpha = 0.850687504f;
 
     leg[id].const_param.motor_Beta_id = 1;
     leg[id].const_param.motor_Beta_dir = 1;
-    leg[id].const_param.start_Beta = -120.0f * CHANGE_TO_RADIAN;
-    leg[id].const_param.start_motor_Beta = 0.38349548f;
+    leg[id].const_param.start_motor_Beta = 0.468676299f;
 
     // 腿1：ID2/3 的参考角和方向已确认，电机参考读数在单腿测试启动时采集。
     id = Leg_Rear_Right;
     leg[id].const_param.motor_Alpha_id = 0;
     leg[id].const_param.motor_Alpha_dir = 1;
-    leg[id].const_param.start_Alpha = 60.0f * CHANGE_TO_RADIAN;
-    leg[id].const_param.start_motor_Alpha = 0.1255;
+    leg[id].const_param.start_motor_Alpha = 0.988061249f;
 
     leg[id].const_param.motor_Beta_id = 1;
     leg[id].const_param.motor_Beta_dir = 1;
-    leg[id].const_param.start_Beta = -120.0f * CHANGE_TO_RADIAN;
-    leg[id].const_param.start_motor_Beta = 0.1488;
+    leg[id].const_param.start_motor_Beta = 0.299011379f;
 
     // 腿2
     id = Leg_Rear_Left;
     leg[id].const_param.motor_Alpha_id = 0;
     leg[id].const_param.motor_Alpha_dir = -1;
-    leg[id].const_param.start_Alpha = 60.0f * CHANGE_TO_RADIAN;
-    leg[id].const_param.start_motor_Alpha = 0.5963;
+    leg[id].const_param.start_motor_Alpha = 0.892914414f;
 
     leg[id].const_param.motor_Beta_id = 1;
     leg[id].const_param.motor_Beta_dir = -1;
-    leg[id].const_param.start_Beta = -120.0f * CHANGE_TO_RADIAN;
-    leg[id].const_param.start_motor_Beta = 0.0851;
+    leg[id].const_param.start_motor_Beta = 0.232581228f;
 
     // 腿3
     id = Leg_Front_Left;
     leg[id].const_param.motor_Alpha_id = 0;
     leg[id].const_param.motor_Alpha_dir = -1;
-    leg[id].const_param.start_Alpha = 60.0f * CHANGE_TO_RADIAN;
-    leg[id].const_param.start_motor_Alpha = 0.2546;
+    leg[id].const_param.start_motor_Alpha = 0.833724022f;
 
     leg[id].const_param.motor_Beta_id = 1;
     leg[id].const_param.motor_Beta_dir = -1;
-    leg[id].const_param.start_Beta = -120.0f * CHANGE_TO_RADIAN;
-    leg[id].const_param.start_motor_Beta = 0.0902;
+    leg[id].const_param.start_motor_Beta = 0.409819156f;
 
     for (int i = 0; i < 4; i++)
     {
         leg[i].const_param.id = i;
+
+        // [Codex 修改] 四腿共用装车实测参考姿态，膝角以大腿为基准。
+        leg[i].const_param.start_Alpha = 70.0f * CHANGE_TO_RADIAN;
+        leg[i].const_param.start_Beta = -160.0f * CHANGE_TO_RADIAN;
 
         // 串联正解使用前两项：髋到膝、膝到足端球心，单位m。
         leg[i].const_param.rod[0] = 0.250f;
@@ -804,20 +798,22 @@ void Cycloid(uint8_t legid, float start_x, float start_z, float end_x, float max
  * @brief [Codex 修改] 将单腿的足端目标换算为髋、膝力矩，供起立、保持和行走共用。
  * @param leg Foot_Target 为轨迹目标，Foot 为电机反馈经正解得到的足端状态。
  * @param gains X、Z 方向的足端刚度（N/m）和阻尼（N·s/m）。
+ * @param feedforward_scale 竖直支撑前馈的比例。
  * @details 用位置误差和速度误差算虚拟力，经雅可比转置换成输出轴力矩。
  *          保持时目标速度为零。力矩限幅后写入电机目标，由 TIM8 周期发送。
  */
-void Apply_Foot_Target_Force(LEG *leg, const PD *gains)
+void Apply_Foot_Target_Force(LEG *leg, const PD *gains, float feedforward_scale)
 {
-    // 输出轴力矩暂沿用单腿测试限值，单位 N·m。
-    const float hip_limit = 10.0f;
-    const float knee_limit = 10.0f;
+    // [Codex 修改] 起立、保持和行走共用的输出轴力矩上限，单位 N·m。
+    const float hip_limit = 23.0f;
+    const float knee_limit = 23.0f;
     leg->VMC_Output_Force = (Point){
         gains->Kp_x * (leg->Foot_Target.p.x - leg->Foot.p.x) +
         gains->Kd_x * (leg->Foot_Target.v.x - leg->Foot.v.x),
         0.0f,
         gains->Kp_z * (leg->Foot_Target.p.z - leg->Foot.p.z) +
-        gains->Kd_z * (leg->Foot_Target.v.z - leg->Foot.v.z)
+        gains->Kd_z * (leg->Foot_Target.v.z - leg->Foot.v.z) +
+        gains->Feedforward_z * feedforward_scale
     };
     VMC_Jacobi_Matrix(leg, &leg->const_param, &leg->VMC_Output_Force, &leg->Motor_Torque);
     leg->Motor_Torque.Alpha = fminf(hip_limit, fmaxf(-hip_limit, leg->Motor_Torque.Alpha));
@@ -827,6 +823,21 @@ void Apply_Foot_Target_Force(LEG *leg, const PD *gains)
 
 static Point bezier_trajectory(uint8_t legid, float start_x, float start_z, float end_x, float end_z,
                                float max_z, float Delta_x, float Delta_z, float T, float t, Point *velocity);
+
+static void track_bezier(uint8_t legid, float start_x, float start_z, float end_x, float end_z,
+                         float max_z, float Delta_x, float Delta_z, float T, float t,
+                         const PD *gains, float feedforward_scale)
+{
+    if (legid > 3)
+        return;
+
+    Get_Now_Pos_Spd(legid);
+    Point velocity = {0};
+    Point position = bezier_trajectory(legid, start_x, start_z, end_x, end_z, max_z, Delta_x, Delta_z, T, t, &velocity);
+    Coordinate_Transform(&position, &leg[legid].Foot_Target.p, Euler_Angle.Pitch, &leg[legid], legid);
+    Coordinate_Transform(&velocity, &leg[legid].Foot_Target.v, Euler_Angle.Pitch, &leg[legid], legid);
+    Apply_Foot_Target_Force(&leg[legid], gains, feedforward_scale);
+}
 
 /**
  * @brief 足端走贝塞尔曲线,摆动相使用
@@ -841,16 +852,7 @@ static Point bezier_trajectory(uint8_t legid, float start_x, float start_z, floa
  */
 void Bezier(uint8_t legid, float start_x, float start_z, float end_x, float end_z, float max_z, float Delta_x, float Delta_z, float T, float t, PD *Swing)
 {
-    // [Codex 修改] 摆动与支撑共用贝塞尔的位置和速度目标。
-    if (legid > 3)
-        return;
-
-    Get_Now_Pos_Spd(legid);
-    Point velocity = {0};
-    Point position = bezier_trajectory(legid, start_x, start_z, end_x, end_z, max_z, Delta_x, Delta_z, T, t, &velocity);
-    Coordinate_Transform(&position, &leg[legid].Foot_Target.p, Euler_Angle.Pitch, &leg[legid], legid);
-    Coordinate_Transform(&velocity, &leg[legid].Foot_Target.v, Euler_Angle.Pitch, &leg[legid], legid);
-    Apply_Foot_Target_Force(&leg[legid], Swing);
+    track_bezier(legid, start_x, start_z, end_x, end_z, max_z, Delta_x, Delta_z, T, t, Swing, 0.0f);
 }
 
 /**
@@ -863,10 +865,13 @@ void Bezier(uint8_t legid, float start_x, float start_z, float end_x, float end_
  * @param T 做整个动作需要的时间
  * @param t 这个动作已经做的时间
  * @param Stance 支撑相支撑的参数
+ * @param feedforward_scale 支撑前馈的当前比例
  */
-void Bezier_Stance(uint8_t legid, float start_x, float start_z, float end_x, float end_z, float max_z, float Delta_x, float Delta_z, float T, float t, PD *Stance)
+void Bezier_Stance(uint8_t legid, float start_x, float start_z, float end_x, float end_z,
+                   float max_z, float Delta_x, float Delta_z, float T, float t,
+                   const PD *Stance, float feedforward_scale)
 {
-    Bezier(legid, start_x, start_z, end_x, end_z, max_z, Delta_x, Delta_z, T, t, Stance);
+    track_bezier(legid, start_x, start_z, end_x, end_z, max_z, Delta_x, Delta_z, T, t, Stance, feedforward_scale);
 }
 
 /**
