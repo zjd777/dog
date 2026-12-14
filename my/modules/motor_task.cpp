@@ -104,10 +104,7 @@ bool motor_YS_Init(UART_HandleTypeDef *huart, Class_Motor_YS *__motor, uint8_t i
         if (emergency_stop_latched)
             return false;
         if ((uint32_t)(HAL_GetTick() - start_tick) >= timeout_ms)
-        {
-            __motor->lose();  // 尝试发送失能帧
             return false;
-        }
 
         __motor->enable();
         HAL_Delay(1);
@@ -117,10 +114,7 @@ bool motor_YS_Init(UART_HandleTypeDef *huart, Class_Motor_YS *__motor, uint8_t i
 
     // 收到反馈后，再检查电机是否报告故障
     if (data->error != 0U)
-    {
-        __motor->lose();
         return false;
-    }
 
     data->command_mode = 1U; // 沿用现有初始化成功后使能的行为。
     return true;
@@ -182,8 +176,8 @@ uint8_t motor_task_init(void)
     for (uint8_t id = first_active_motor_id; id < end_active_motor_id; ++id)
     {
         const bool ready = motor_YS_Init(motor_uart(id), &motor_YS[id], id, &motor[id]);
-        // 初始化期间 TIM8 尚未启动，先逐台撤销已发出的使能。
-        if (emergency_stop_latched)
+        // TIM8 尚未启动，初始化失败或急停时统一向已尝试使能的电机（含当前 ID）发送失能帧。
+        if (!ready || emergency_stop_latched)
         {
             for (uint8_t active = first_active_motor_id; active <= id; ++active)
             {
@@ -192,8 +186,6 @@ uint8_t motor_task_init(void)
             }
             return 0U;
         }
-        if (!ready)
-            return 0U;
     }
 
     return 1U;

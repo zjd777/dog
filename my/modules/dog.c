@@ -219,7 +219,7 @@ void Kinematic_Inversion(Param *param, foot *Foot, Kine *Joint)
 static bool Kinematic_Inversion_Try(Param *param, foot *Foot, Kine *Joint);
 static bool Kinematic_Inversion_Update(Param *param, foot *Foot, Kine *Joint);
 
-/* Joint->Pos 同时作为选支参考；无可用解时保留传入的位置和速度。 */
+/* 仅求膝向后弯的解，失败时保留传入的位置和速度。 */
 void Kinematic_Inversion(Param *param, foot *Foot, Kine *Joint)
 {
     Kinematic_Inversion_Try(param, Foot, Joint);
@@ -269,7 +269,9 @@ static bool Kinematic_Inversion_Update(Param *param, foot *Foot, Kine *Joint)
 {
     const float L1 = param->rod[0];
     const float L2 = param->rod[1];
-    //限位，大腿和小腿的
+    // 不从负膝角直接跨越伸直位置切到膝朝后的解。
+    if (Joint->Pos.Beta < KNEE_MIN_RAD)
+        return false;
     const float roundoff = 8.0f * FLT_EPSILON;
     float cosine = (Foot->p.x * Foot->p.x + Foot->p.z * Foot->p.z -
                     L1 * L1 - L2 * L2) / (2.0f * L1 * L2);
@@ -279,40 +281,17 @@ static bool Kinematic_Inversion_Update(Param *param, foot *Foot, Kine *Joint)
         return false;
     cosine = fminf(1.0f, fmaxf(-1.0f, cosine));
 
-    const float knee = acosf(cosine);
-    Order best = Joint->Pos;
-    float best_distance = FLT_MAX;
-    bool found = false;
-    for (int branch = 0; branch < 2; ++branch)
-    {
-        float q2 = branch == 0 ? knee : -knee;
-        // 当前分支超限时不自动换支；参考膝角为零时允许选择任一合法分支。
-        if ((Joint->Pos.Beta > 0.0f && q2 < 0.0f) ||
-            (Joint->Pos.Beta < 0.0f && q2 > 0.0f))
-            continue;
-        float q1 = atan2f(Foot->p.x, -Foot->p.z) -
-                   atan2f(L2 * sinf(q2), L1 + L2 * cosf(q2));
-        if (q1 < HIP_MIN_RAD - roundoff || q1 > HIP_MAX_RAD + roundoff ||
-            q2 < KNEE_MIN_RAD - roundoff || q2 > KNEE_MAX_RAD + roundoff)
-            continue;
-        q1 = fminf(HIP_MAX_RAD, fmaxf(HIP_MIN_RAD, q1));
-        q2 = fminf(KNEE_MAX_RAD, fmaxf(KNEE_MIN_RAD, q2));
+    // +X 向机头，膝朝后时小腿相对大腿的转角为正。
+    const float q2 = acosf(cosine);
+    const float q1 = atan2f(Foot->p.x, -Foot->p.z) -
+                     atan2f(L2 * sinf(q2), L1 + L2 * cosf(q2));
+    if (q1 < HIP_MIN_RAD - roundoff || q1 > HIP_MAX_RAD + roundoff ||
+        q2 > KNEE_MAX_RAD + roundoff)
+        return false;
 
-        const float delta1 = q1 - Joint->Pos.Alpha;
-        const float delta2 = q2 - Joint->Pos.Beta;
-        const float distance = delta1 * delta1 + delta2 * delta2;
-        if (!found || distance < best_distance)
-        {
-            best.Alpha = q1;
-            best.Beta = q2;
-            best_distance = distance;
-            found = true;
-        }
-    }
-
-    if (found)
-        Joint->Pos = best;
-    return found;
+    Joint->Pos.Alpha = fminf(HIP_MAX_RAD, fmaxf(HIP_MIN_RAD, q1));
+    Joint->Pos.Beta = fminf(KNEE_MAX_RAD, q2);
+    return true;
 }
 
 /**
@@ -417,7 +396,7 @@ void Motor_Convert_To_Joint(Param *param, Kine *Joint, Kine *Motor) // 电机坐
 void Foot_Convert_To_Motor(Param *param, foot *Foot, Kine *Joint, Kine *Motor) // 足端坐标系下角度与角速度转换到电机坐标系下角度与角速度
 {
     Kine result = *Joint;
-    // 调用方已通过 Get_Now_Pos_Spd 更新该腿反馈；首次选支以反馈角为参考，第一次执行的时候进入
+    // 首次位控以实际膝角判断当前弯曲方向。
     if (!position_target_initialized[param->id]){
             result.Pos = leg[param->id].Joint.Pos;
             // position_target_initialized[param->id] = true;
@@ -555,9 +534,9 @@ void leg_init() // 更换电机只需改此部分
     {
         leg[i].const_param.id = i;
 
-        // [Codex 修改] 四腿共用装车实测参考姿态，膝角以大腿为基准。
-        leg[i].const_param.start_Alpha = 70.0f * CHANGE_TO_RADIAN;
-        leg[i].const_param.start_Beta = -160.0f * CHANGE_TO_RADIAN;
+        // 膝朝后的镜像参考仅用于离线验证，拆装后须实测上电角度并复核电机转向。
+        leg[i].const_param.start_Alpha = -68.0f * CHANGE_TO_RADIAN;
+        leg[i].const_param.start_Beta = 156.0f * CHANGE_TO_RADIAN;
 
         // 串联正解使用前两项：髋到膝、膝到足端球心，单位m。
         leg[i].const_param.rod[0] = 0.250f;

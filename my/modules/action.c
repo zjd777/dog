@@ -35,11 +35,12 @@ action_param Action_Param = {
                  {0, 0, 0}},
     // Keep状态参数
     .Max_Diff = 0.01,
+    // 下蹲和低姿态保持共用这组足端增益，与行走一致。
     .VMC_Stance_Keep = {
-        {.Kp_x = 100.0f, .Kd_x = 4.0f, .Kp_z = 100.0f, .Kd_z = 4.0f},
-        {.Kp_x = 100.0f, .Kd_x = 4.0f, .Kp_z = 100.0f, .Kd_z = 4.0f},
-        {.Kp_x = 100.0f, .Kd_x = 4.0f, .Kp_z = 100.0f, .Kd_z = 4.0f},
-        {.Kp_x = 100.0f, .Kd_x = 4.0f, .Kp_z = 100.0f, .Kd_z = 4.0f},
+        {.Kp_x = 300.0f, .Kd_x = 4.0f, .Kp_z = 300.0f, .Kd_z = 4.0f},
+        {.Kp_x = 300.0f, .Kd_x = 4.0f, .Kp_z = 300.0f, .Kd_z = 4.0f},
+        {.Kp_x = 300.0f, .Kd_x = 4.0f, .Kp_z = 300.0f, .Kd_z = 4.0f},
+        {.Kp_x = 300.0f, .Kd_x = 4.0f, .Kp_z = 300.0f, .Kd_z = 4.0f},
     },
     .Posctrl_keep = {0, 0, 0},
 		.keep_type = 0,
@@ -49,12 +50,12 @@ action_param Action_Param = {
 		.stand_height = {0.30f, 0.30f, 0.30f, 0.30f}, // [Codex 修改] 髋轴到足端球心的竖直距离，单位 m。
 
     .stand_tm = 4.0f,
-    // [Codex 修改] 起立和正常保持共用四脚承重前馈。
+    // 四腿起立和正常保持共用这组足端增益（Kp 单位 N/m）和前馈。
     .VMC_Swing_Stand = {
-        {.Kp_x = 100.0f, .Kd_x = 4.0f, .Kp_z = 300.0f, .Kd_z = 4.0f, .Feedforward_z = STAND_FEEDFORWARD_Z},
-        {.Kp_x = 100.0f, .Kd_x = 4.0f, .Kp_z = 300.0f, .Kd_z = 4.0f, .Feedforward_z = STAND_FEEDFORWARD_Z},
-        {.Kp_x = 100.0f, .Kd_x = 4.0f, .Kp_z = 300.0f, .Kd_z = 4.0f, .Feedforward_z = STAND_FEEDFORWARD_Z},
-        {.Kp_x = 100.0f, .Kd_x = 4.0f, .Kp_z = 300.0f, .Kd_z = 4.0f, .Feedforward_z = STAND_FEEDFORWARD_Z},
+        {.Kp_x = 300.0f, .Kd_x = 4.0f, .Kp_z = 300.0f, .Kd_z = 4.0f, .Feedforward_z = STAND_FEEDFORWARD_Z},
+        {.Kp_x = 300.0f, .Kd_x = 4.0f, .Kp_z = 300.0f, .Kd_z = 4.0f, .Feedforward_z = STAND_FEEDFORWARD_Z},
+        {.Kp_x = 300.0f, .Kd_x = 4.0f, .Kp_z = 300.0f, .Kd_z = 4.0f, .Feedforward_z = STAND_FEEDFORWARD_Z},
+        {.Kp_x = 300.0f, .Kd_x = 4.0f, .Kp_z = 300.0f, .Kd_z = 4.0f, .Feedforward_z = STAND_FEEDFORWARD_Z},
     },
     .Posctrl_stand = {0, 0, 0},
 
