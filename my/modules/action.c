@@ -37,10 +37,10 @@ action_param Action_Param = {
     .Max_Diff = 0.01,
     // 下蹲和低姿态保持共用这组足端增益，与行走一致。
     .VMC_Stance_Keep = {
-        {.Kp_x = 300.0f, .Kd_x = 4.0f, .Kp_z = 300.0f, .Kd_z = 4.0f},
-        {.Kp_x = 300.0f, .Kd_x = 4.0f, .Kp_z = 300.0f, .Kd_z = 4.0f},
-        {.Kp_x = 300.0f, .Kd_x = 4.0f, .Kp_z = 300.0f, .Kd_z = 4.0f},
-        {.Kp_x = 300.0f, .Kd_x = 4.0f, .Kp_z = 300.0f, .Kd_z = 4.0f},
+        {.Kp_x = 300.0f, .Kd_x = 8.0f, .Kp_z = 300.0f, .Kd_z = 8.0f},
+        {.Kp_x = 300.0f, .Kd_x = 8.0f, .Kp_z = 300.0f, .Kd_z = 8.0f},
+        {.Kp_x = 300.0f, .Kd_x = 8.0f, .Kp_z = 300.0f, .Kd_z = 8.0f},
+        {.Kp_x = 300.0f, .Kd_x = 8.0f, .Kp_z = 300.0f, .Kd_z = 8.0f},
     },
     .Posctrl_keep = {0, 0, 0},
 		.keep_type = 0,
@@ -52,18 +52,18 @@ action_param Action_Param = {
     .stand_tm = 4.0f,
     // 四腿起立和正常保持共用这组足端增益（Kp 单位 N/m）和前馈。
     .VMC_Swing_Stand = {
-        {.Kp_x = 300.0f, .Kd_x = 4.0f, .Kp_z = 300.0f, .Kd_z = 4.0f, .Feedforward_z = STAND_FEEDFORWARD_Z},
-        {.Kp_x = 300.0f, .Kd_x = 4.0f, .Kp_z = 300.0f, .Kd_z = 4.0f, .Feedforward_z = STAND_FEEDFORWARD_Z},
-        {.Kp_x = 300.0f, .Kd_x = 4.0f, .Kp_z = 300.0f, .Kd_z = 4.0f, .Feedforward_z = STAND_FEEDFORWARD_Z},
-        {.Kp_x = 300.0f, .Kd_x = 4.0f, .Kp_z = 300.0f, .Kd_z = 4.0f, .Feedforward_z = STAND_FEEDFORWARD_Z},
+        {.Kp_x = 300.0f, .Kd_x = 8.0f, .Kp_z = 300.0f, .Kd_z = 8.0f, .Feedforward_z = STAND_FEEDFORWARD_Z},
+        {.Kp_x = 300.0f, .Kd_x = 8.0f, .Kp_z = 300.0f, .Kd_z = 8.0f, .Feedforward_z = STAND_FEEDFORWARD_Z},
+        {.Kp_x = 300.0f, .Kd_x = 8.0f, .Kp_z = 300.0f, .Kd_z = 8.0f, .Feedforward_z = STAND_FEEDFORWARD_Z},
+        {.Kp_x = 300.0f, .Kd_x = 8.0f, .Kp_z = 300.0f, .Kd_z = 8.0f, .Feedforward_z = STAND_FEEDFORWARD_Z},
     },
     .Posctrl_stand = {0, 0, 0},
 
     // Squat状态参数;
     // [Codex 修改] 低姿态离线初值，髋轴到足端球心 14 cm。X 在下蹲开始时采集。
     .squat_x = {0},
-    .squat_z = {-0.14f, -0.14f, -0.14f, -0.14f},
-    .squat_tm = 2.0f,
+    .squat_z = {-0.20f, -0.20f, -0.20f, -0.20f},
+    .squat_tm = 4.0f,
     .VMC_Swing_Squat = {
         {400, 1000, 0.5, 4000, 4000, 0.5, 0, 0},
         {400, 1000, 0.5, 4000, 4000, 0.5, 0, 0},
@@ -495,8 +495,7 @@ void squat_run() // 执行动作
     if (t < Action_Param.squat_tm)
         return;
 
-    // 两种姿态的目标高度只差 7.5 mm，下蹲用 3 mm 到位阈值。
-    const float squat_tolerance = 0.003f;
+    const float squat_tolerance = 0.010f;
     for (uint8_t i = 0; i < 4; ++i)
     {
         if (!Abs_Diff_Judge(leg[i].Foot.p.x, Action_Param.squat_x[i], squat_tolerance) ||

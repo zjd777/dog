@@ -25,7 +25,7 @@
 bool control_system_init_bl;
 static bool imu_enabled;
 
-// [Codex 修改] CH5 为 SWA，CH6 为 SWB，CH2 为前后摇杆。SWA 第三档预留。
+// CH5 为 SWA，CH6 为 SWB，CH2 为前后摇杆。
 enum RemoteInput : uint8_t
 {
     RemoteHold = 1U << 0,
@@ -34,19 +34,23 @@ enum RemoteInput : uint8_t
     RemoteLowPosture = 1U << 3,
     RemoteForward = 1U << 4,
     RemoteBackward = 1U << 5,
+    RemoteUpslope = 1U << 6, // 上坡仅预留输入，不参与解锁和起步。
 };
 
 static volatile uint8_t remote_input;
 
-// 四足模式首次越界后锁存到 MCU 复位，遥控重新解锁不会清除。
+// 单腿和四足模式均锁存首次越界，遥控重新解锁不会清除。
 volatile bool joint_limit_fault = false;
 volatile uint8_t joint_fault_id = 255U; // 首个越界电机的通信 ID，255 表示无故障。
 volatile float joint_fault_angle = 0.0f; // 越界时的关节角（度），膝角以大腿为基准。
 
-static bool joint_limits_ok()
+bool joint_limits_ok(uint8_t first_leg, uint8_t end_leg)
 {
+    if (joint_limit_fault)
+        return false;
+
     // Start 状态不执行动作，也要用标定后的最新反馈检查解锁姿态。
-    for (uint8_t i = 0; i < 4; ++i)
+    for (uint8_t i = first_leg; i < end_leg; ++i)
     {
         Get_Now_Pos_Spd(i);
         const Order &angle = leg[i].Joint.Pos;
@@ -78,9 +82,11 @@ static uint8_t read_remote_input()
         input |= RemoteAllowWalk;
 
     if (swa == 1000)
-        input |= RemoteNormalPosture;
-    else if (swa == 1500)
         input |= RemoteLowPosture;
+    else if (swa == 1500)
+        input |= RemoteNormalPosture;
+    else if (swa == 2000)
+        input |= RemoteUpslope;
 
     if (stick >= 200)
         input |= RemoteForward;
@@ -99,7 +105,7 @@ static void update_remote_state()
     const uint8_t input = remote_input;
     const bool hold = (input & RemoteHold) != 0U;
     const bool allow_walk = (input & RemoteAllowWalk) != 0U;
-    if (!motor_all_feedback_ready() || !joint_limits_ok() || (!hold && !allow_walk) || !SBUS_IsOnline())
+    if (!motor_all_feedback_ready() || !joint_limits_ok(0, 4) || (!hold && !allow_walk) || !SBUS_IsOnline())
     {
         if (armed || joint_limit_fault)
         {
@@ -150,6 +156,8 @@ static void update_remote_state()
             (!stick_moved && now - last_stick_tick >= 150U) ||
             (stick_moved && direction != gait_param.Dire))
             Request_Walk_Stop();
+        else if (gait_param.Walk_State != Stop)
+            gait_param.Walk_State = stick_moved ? Later : WalkCenterPending;
         break;
     default:
         break;

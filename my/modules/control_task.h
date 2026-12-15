@@ -22,6 +22,7 @@ extern "C"
 	
 uint8_t control_task_init(bool enable_imu);
 void control_task ();
+bool joint_limits_ok(uint8_t first_leg, uint8_t end_leg);
 #ifdef __cplusplus
 };
 

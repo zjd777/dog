@@ -55,18 +55,18 @@ GaitParam gait_param = {
     .last_t = 0,           // 暂存上次的时间,用于支撑摆动腿切换
 
     .VMC_Swing_Walk = {
-        {.Kp_x = 300.0f, .Kd_x = 4.0f, .Kp_z = 300.0f, .Kd_z = 4.0f},
-        {.Kp_x = 300.0f, .Kd_x = 4.0f, .Kp_z = 300.0f, .Kd_z = 4.0f},
-        {.Kp_x = 300.0f, .Kd_x = 4.0f, .Kp_z = 300.0f, .Kd_z = 4.0f},
-        {.Kp_x = 300.0f, .Kd_x = 4.0f, .Kp_z = 300.0f, .Kd_z = 4.0f},
+        {.Kp_x = 300.0f, .Kd_x = 8.0f, .Kp_z = 300.0f, .Kd_z = 8.0f},
+        {.Kp_x = 300.0f, .Kd_x = 8.0f, .Kp_z = 300.0f, .Kd_z = 8.0f},
+        {.Kp_x = 300.0f, .Kd_x = 8.0f, .Kp_z = 300.0f, .Kd_z = 8.0f},
+        {.Kp_x = 300.0f, .Kd_x = 8.0f, .Kp_z = 300.0f, .Kd_z = 8.0f},
     },
 
     // 正常和低姿态行走共用支撑相增益，与摆动相一致。
     .VMC_Stance_Walk = {
-        {.Kp_x = 300.0f, .Kd_x = 4.0f, .Kp_z = 300.0f, .Kd_z = 4.0f, .Feedforward_z = WALK_SUPPORT_FEEDFORWARD_Z},
-        {.Kp_x = 300.0f, .Kd_x = 4.0f, .Kp_z = 300.0f, .Kd_z = 4.0f, .Feedforward_z = WALK_SUPPORT_FEEDFORWARD_Z},
-        {.Kp_x = 300.0f, .Kd_x = 4.0f, .Kp_z = 300.0f, .Kd_z = 4.0f, .Feedforward_z = WALK_SUPPORT_FEEDFORWARD_Z},
-        {.Kp_x = 300.0f, .Kd_x = 4.0f, .Kp_z = 300.0f, .Kd_z = 4.0f, .Feedforward_z = WALK_SUPPORT_FEEDFORWARD_Z},
+        {.Kp_x = 300.0f, .Kd_x = 8.0f, .Kp_z = 300.0f, .Kd_z = 8.0f, .Feedforward_z = WALK_SUPPORT_FEEDFORWARD_Z},
+        {.Kp_x = 300.0f, .Kd_x = 8.0f, .Kp_z = 300.0f, .Kd_z = 8.0f, .Feedforward_z = WALK_SUPPORT_FEEDFORWARD_Z},
+        {.Kp_x = 300.0f, .Kd_x = 8.0f, .Kp_z = 300.0f, .Kd_z = 8.0f, .Feedforward_z = WALK_SUPPORT_FEEDFORWARD_Z},
+        {.Kp_x = 300.0f, .Kd_x = 8.0f, .Kp_z = 300.0f, .Kd_z = 8.0f, .Feedforward_z = WALK_SUPPORT_FEEDFORWARD_Z},
     },
 
     .VMC_Euler_Walk = {0.0035, 0.000005, 0.5}, //
@@ -267,6 +267,8 @@ static void gait(uint8_t legid, GaitParam *gait_param, const Point start, bool s
 // 写一个复位回原始keep状态的函数
 // 支撑相的腿应该始终位于什么地方,启动时的单独位移差?
 */
+static float tick_start = 0; // 行走计时起点（s），跨周期等待回中时暂停推进步态。
+
 //控制四条腿行走的函数
 void Walk_Away(GaitParam *gait_param, action_param *Action_Param, Euler *Euler_Angle, float t)
 {
@@ -275,15 +277,24 @@ void Walk_Away(GaitParam *gait_param, action_param *Action_Param, Euler *Euler_A
     gait_param->t = fmodf(t, gait_param->term);
 
     SetDogChangeAble(DISABLE);
-    // 收步走完整个周期，四脚均分的前馈在下一次抬腿前退到 Keep 的零前馈。
-    if (gait_param->Walk_State == Stop && gait_param->t < gait_param->last_t)
+    // 完整步态周期结束时，取余后的时间从周期末回到接近 0，因此 t 小于 last_t。
+    const bool cycle_ended = gait_param->t < gait_param->last_t;
+    // 若此时摇杆回中还不足 150 ms，保持四脚落地，等待确认后再决定是否起步。
+    const bool waiting = cycle_ended && gait_param->Walk_State == WalkCenterPending;
+    if (cycle_ended && gait_param->Walk_State == Stop)
         Action_Param->Launch_Flag = Finish;
-    if (Action_Param->Launch_Flag == Finish)
+    if (waiting || Action_Param->Launch_Flag == Finish)
     {
         const float remaining = Is_Low_Posture() ? 0.0f : fmaxf(0.0f, 1.0f - gait_param->t / WALK_TRANSFER_S);
         for (uint8_t i = 0; i < 4; ++i)
             hold_walk_foot(gait_param, i, leg[i].Foot_Target.p, 0.5f * remaining);
-        if (remaining == 0.0f)
+        if (waiting)
+        {
+            // 保留周期末相位直到回中确认。若重新推杆，最多从抬脚起点恢复。
+            tick_start += fmaxf(0.0f, gait_param->t - WALK_TRANSFER_S);
+            gait_param->t = gait_param->last_t;
+        }
+        else if (remaining == 0.0f)
         {
             ChangeDogState(Keep);
             SetDogChangeAble(ENABLE);
@@ -344,7 +355,6 @@ void Set_Turning_Kp(float Kp)
     gait_param.VMC_Euler_Walk.Kp_x = Kp;
 }
 
-static float tick_start = 0; // 动作的开始时间(s)
 
 void walk_enter()
 {

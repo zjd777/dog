@@ -30,6 +30,7 @@ typedef enum
     First = 0,
     Later = 1,
     Stop = 2,
+    WalkCenterPending = 3,  // 摇杆已回中，等待持续时间达到停止条件。
 } walk_state;
 
 typedef enum
@@ -80,7 +81,7 @@ typedef struct
 typedef struct
 {
     leg_state Leg_State[4]; // 腿的状态(支撑/摆动相)
-    walk_state Walk_State;  // walk状态(起步/运动/停止)
+    walk_state Walk_State;  // 起步、运动、回中确认或停止
     dire_state Dire;        // 往前还是往后走
     float stance_height;    // 站立高度 (m)
     float step_length[4];   // 步长 (m)

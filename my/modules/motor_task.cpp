@@ -7,6 +7,7 @@
  * 编码：UTF-8。
  */
 #include "motor_task.h"
+#include "control_task.h"
 #include "dog.h"
 #include "motor_YS.h"
 #include "crc_ccitt.h"
@@ -23,6 +24,7 @@ Motor_Control motor[MOTOR_COUNT] = {};
 // motor_control_text使用的测试槽：0为髋电机，1为膝电机。
 static constexpr float motor_ys_gear_ratio = 6.33f;
 /////测试的参数  
+//static constexpr为前缀的都是ai加的
 //本工程可见，再编译时带入，运行时不可更改
 static constexpr uint8_t single_leg_id = 3;     //测试的腿的id
 static constexpr uint8_t single_leg_hip_id = 2U * single_leg_id;
@@ -291,175 +293,6 @@ static constexpr float single_leg_step_height = 0.15f;
 static constexpr uint32_t single_leg_stance_ms = 2000U;
 static constexpr uint32_t single_leg_swing_ms = 4000U;
 
-void single_leg_test(void)
-{
-    const float return_kp = 20.0f; // 输出轴 N·m/rad
-    const float return_kd = 0.4f;  // 输出轴 N·m/(rad/s)
-    const float return_max_speed = 0.3f; // 输出轴 rad/s
-    const float foot_kp = 150.0f;       // N/m
-    const float foot_kd = 5.0f;         // N·s/m
-    const float prepare_seconds = 2.0f;
-
-    static bool initialized = false;
-    static uint32_t last_update_tick = 0U;
-    static uint32_t stage_start_tick = 0U;
-    static uint32_t settled_ms = 0U;
-    static float return_seconds;
-    static Kine boot_motor;
-    static foot reference_foot;
-    static Point prepare_start;
-
-    const uint32_t now = HAL_GetTick();
-    const uint32_t update_ms = now - last_update_tick;
-    if (update_ms < 2U)
-        return;
-    last_update_tick = now;
-
-    LEG *test_leg = &leg[single_leg_id];
-    Param *param = &test_leg->const_param;
-    if (!initialized)
-    {
-        // 每次上电或复位前，须对齐 leg_init() 中参考姿态对应的机械标记。
-        param->start_motor_Alpha = motor[single_leg_hip_id].measure.Pos;
-        param->start_motor_Beta = motor[single_leg_knee_id].measure.Pos;
-    }
-    Get_Now_Pos_Spd(single_leg_id);
-
-    if (!initialized)
-    {
-        boot_motor = test_leg->Motor;
-        single_leg_debug.boot_pos[0] = boot_motor.Pos.Alpha;
-        single_leg_debug.boot_pos[1] = boot_motor.Pos.Beta;
-        single_leg_debug.reference_pos[0] = param->start_motor_Alpha;
-        single_leg_debug.reference_pos[1] = param->start_motor_Beta;
-        Kine reference_joint = {};
-        reference_joint.Pos.Alpha = param->start_Alpha;
-        reference_joint.Pos.Beta = param->start_Beta;
-        Kinematic_Solution(param, &reference_foot, &reference_joint);
-        const float distance = fmaxf(
-            fabsf(param->start_motor_Alpha - boot_motor.Pos.Alpha),
-            fabsf(param->start_motor_Beta - boot_motor.Pos.Beta));
-        // 三次平滑插值的峰值速度是平均速度的1.5倍。
-        return_seconds = fmaxf(4.0f, 1.5f * distance / return_max_speed);
-        for (uint8_t id = single_leg_hip_id; id <= single_leg_knee_id; ++id)
-        {
-            motor[id].K_p = 0.0f;
-            motor[id].K_w = 0.0f;
-            motor[id].command_mode = 1U;
-        }
-        single_leg_stage = Single_Leg_Hold;
-        stage_start_tick = now;
-        initialized = true;
-    }
-
-    single_leg_debug.update_count++;
-    single_leg_debug.stage_elapsed_ms = now - stage_start_tick;
-    single_leg_debug.return_error_deg[0] =
-        (param->start_motor_Alpha - test_leg->Motor.Pos.Alpha) / CHANGE_TO_RADIAN;
-    single_leg_debug.return_error_deg[1] =
-        (param->start_motor_Beta - test_leg->Motor.Pos.Beta) / CHANGE_TO_RADIAN;
-    const float elapsed = single_leg_debug.stage_elapsed_ms * 0.001f;
-    if (single_leg_stage == Single_Leg_Return || single_leg_stage == Single_Leg_Hold)
-    {
-        const float u = single_leg_stage == Single_Leg_Return ?
-                        fminf(elapsed / return_seconds, 1.0f) : 1.0f;
-        const float blend = u * u * (3.0f - 2.0f * u);
-        const float blend_speed = 6.0f * u * (1.0f - u) / return_seconds;
-        Kine *target = &test_leg->Pctrl.Motor_Target;
-        const float hip_distance = param->start_motor_Alpha - boot_motor.Pos.Alpha;
-        const float knee_distance = param->start_motor_Beta - boot_motor.Pos.Beta;
-        target->Pos.Alpha = boot_motor.Pos.Alpha + blend * hip_distance;
-        target->Pos.Beta = boot_motor.Pos.Beta + blend * knee_distance;
-        target->Spd.Alpha = blend_speed * hip_distance;
-        target->Spd.Beta = blend_speed * knee_distance;
-        test_leg->Motor_Torque.Alpha =
-            return_kp * (target->Pos.Alpha - test_leg->Motor.Pos.Alpha) +
-            return_kd * (target->Spd.Alpha - test_leg->Motor.Spd.Alpha);
-        test_leg->Motor_Torque.Beta =
-            return_kp * (target->Pos.Beta - test_leg->Motor.Pos.Beta) +
-            return_kd * (target->Spd.Beta - test_leg->Motor.Spd.Beta);
-        Motor_Convert_To_Joint(param, &test_leg->Pctrl.Joint_Target, target);
-        Kinematic_Solution(param, &test_leg->Foot_Target, &test_leg->Pctrl.Joint_Target);
-
-        if (single_leg_stage == Single_Leg_Return)
-        {
-            const bool arrived = elapsed >= return_seconds &&
-                fabsf(param->start_motor_Alpha - test_leg->Motor.Pos.Alpha) < 2.0f * CHANGE_TO_RADIAN &&
-                fabsf(param->start_motor_Beta - test_leg->Motor.Pos.Beta) < 2.0f * CHANGE_TO_RADIAN &&
-                fabsf(test_leg->Motor.Spd.Alpha) < 0.1f &&
-                fabsf(test_leg->Motor.Spd.Beta) < 0.1f;
-            settled_ms = arrived ? settled_ms + update_ms : 0U;
-            single_leg_debug.settled_ms = settled_ms;
-            if (settled_ms >= 500U)
-            {
-                single_leg_stage = Single_Leg_Hold;
-                stage_start_tick = now;
-            }
-        }
-        else if (elapsed >= 1.0f)
-        {
-            prepare_start = test_leg->Foot.p;
-            single_leg_stage = Single_Leg_Prepare;
-            stage_start_tick = now;
-        }
-    }
-    else
-    {
-        const float front_x = reference_foot.p.x + single_leg_step_length * 0.5f;
-        const float rear_x = reference_foot.p.x - single_leg_step_length * 0.5f;
-        const float stance_z = reference_foot.p.z;
-        const float duration = single_leg_stage == Single_Leg_Prepare ? prepare_seconds :
-                               (single_leg_stage == Single_Leg_Stance ? single_leg_stance_ms : single_leg_swing_ms) * 0.001f;
-        const float u = fminf(elapsed / duration, 1.0f);
-        const float blend = u * u * (3.0f - 2.0f * u);
-        const float blend_speed = 6.0f * u * (1.0f - u) / duration;
-        foot *target = &test_leg->Foot_Target;
-        target->p.y = 0.0f;
-        target->v.y = 0.0f;
-        if (single_leg_stage == Single_Leg_Prepare)
-        {
-            target->p.x = prepare_start.x + blend * (front_x - prepare_start.x);
-            target->p.z = prepare_start.z + blend * (stance_z - prepare_start.z);
-            target->v.x = blend_speed * (front_x - prepare_start.x);
-            target->v.z = blend_speed * (stance_z - prepare_start.z);
-        }
-        else if (single_leg_stage == Single_Leg_Stance)
-        {
-            target->p.x = front_x - blend * single_leg_step_length;
-            target->p.z = stance_z;
-            target->v.x = -blend_speed * single_leg_step_length;
-            target->v.z = 0.0f;
-        }
-        else
-        {
-            const float lift = sinf(PI * u);
-            target->p.x = rear_x + blend * single_leg_step_length;
-            target->p.z = stance_z + single_leg_step_height * lift * lift;
-            target->v.x = blend_speed * single_leg_step_length;
-            target->v.z = single_leg_step_height * PI / duration * sinf(2.0f * PI * u);
-        }
-
-        // 使用足端速度反馈作阻尼，单位不依赖调用周期。
-        test_leg->VMC_Output_Force.x = foot_kp * (target->p.x - test_leg->Foot.p.x) +
-                                       foot_kd * (target->v.x - test_leg->Foot.v.x);
-        test_leg->VMC_Output_Force.y = 0.0f;
-        test_leg->VMC_Output_Force.z = foot_kp * (target->p.z - test_leg->Foot.p.z) +
-                                       foot_kd * (target->v.z - test_leg->Foot.v.z);
-        VMC_Jacobi_Matrix(test_leg, param, &test_leg->VMC_Output_Force, &test_leg->Motor_Torque);
-
-        if (elapsed >= duration)
-        {
-            single_leg_stage = single_leg_stage == Single_Leg_Stance ?
-                               Single_Leg_Swing : Single_Leg_Stance;
-            stage_start_tick = now;
-        }
-    }
-
-    test_leg->Motor_Torque.Alpha = fmaxf(-single_leg_torque_limit[0], fminf(single_leg_torque_limit[0], test_leg->Motor_Torque.Alpha));
-    test_leg->Motor_Torque.Beta = fmaxf(-single_leg_torque_limit[1], fminf(single_leg_torque_limit[1], test_leg->Motor_Torque.Beta));
-    Set_Motor_Target_Torque(test_leg);
-}
-
 static bool motor_feedback_ready(uint8_t id)
 {
     const uint32_t feedback_timeout_ms = 50U;
@@ -554,9 +387,12 @@ void single_leg_remote_test(void)
 
     const bool ready = feedback_ready && SBUS_IsOnline();
     const int16_t swb = g_sbus_channels[5];
-    if (!ready || swb != 2000 || !switch_released)
+    // SWB 低挡允许手动摆腿，从解锁首拍起检查实测关节角。
+    if (!ready || swb != 2000 || !switch_released ||
+        !joint_limits_ok(single_leg_id, single_leg_id + 1U))
     {
         switch_released = ready && swb == 1000;
+        test_leg->Motor_Torque = {};
         motor[single_leg_hip_id].target.T = 0.0f;
         motor[single_leg_knee_id].target.T = 0.0f;
         single_leg_stage = Single_Leg_Disabled;
@@ -565,7 +401,6 @@ void single_leg_remote_test(void)
         return;
     }
 
-    Get_Now_Pos_Spd(single_leg_id);
     if (single_leg_stage == Single_Leg_Disabled)
     {
         start = single_leg_capture_hold(test_leg);
