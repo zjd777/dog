@@ -100,6 +100,7 @@ static void update_remote_state()
 {
     static bool armed = false;
     static bool saw_hold = false;
+    static uint8_t last_posture; // 超时后只响应新拨入的 SWA 姿态，避免自动重试。
     static uint32_t last_stick_tick;
 
     const uint8_t input = remote_input;
@@ -121,7 +122,10 @@ static void update_remote_state()
     }
 
     const bool low_requested = (input & RemoteLowPosture) != 0U;
-    const bool posture_selected = (input & (RemoteNormalPosture | RemoteLowPosture)) != 0U;
+    const uint8_t posture = input & (RemoteNormalPosture | RemoteLowPosture);
+    const bool posture_selected = posture != 0U;
+    const bool posture_changed = posture != last_posture;
+    last_posture = posture;
     const bool stick_moved = (input & (RemoteForward | RemoteBackward)) != 0U;
     if (!armed)
     {
@@ -143,9 +147,10 @@ static void update_remote_state()
     switch (GetNowDogState())
     {
     case Keep:
-        if (change_posture)
+        // 超时保持期间摇杆不能起步，重新选择姿态并到位后恢复。
+        if (posture_timed_out ? (posture_selected && posture_changed) : change_posture)
             ChangeDogState(low_requested ? Squat : Stand);
-        else if (allow_walk && posture_selected && stick_moved)
+        else if (!posture_timed_out && allow_walk && posture_selected && stick_moved)
         {
             Set_Walk_Dire(direction);
             ChangeDogState(Walk);

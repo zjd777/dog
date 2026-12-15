@@ -75,6 +75,7 @@ action_param Action_Param = {
 
 static float tick_start = 0; // 动作的开始时间(s)
 static bool low_posture;
+bool posture_timed_out = false; // 超时进入 Keep 后仍保持原目标，不能把超时当成到位。
 static Point keep_after_walk[4];
 
 bool Is_Low_Posture(void)
@@ -340,10 +341,12 @@ bool Abs_Diff_Judge(float a, float b, float Max_Diff)
 
 bool Judge_Keep_State(void)
 {
-    // [Codex 修改] 先把站立目标转到机身坐标，再逐腿比较 X 和 Z。旧代码在判断高度时也读了 X。
+    // 下蹲沿用进入动作时各腿的实测 X，起立才要求 X 回零。
     for (uint8_t i = 0; i < 4; ++i)
     {
-        Point target = {0, 0, -Action_Param.stand_height[i]};
+        Point target = low_posture
+            ? (Point){Action_Param.squat_x[i], 0, Action_Param.squat_z[i]}
+            : (Point){0, 0, -Action_Param.stand_height[i]};
         Point body_target = {0};
         Coordinate_Transform(&target, &body_target, Euler_Angle.Pitch, &leg[i], i);
         if (!Abs_Diff_Judge(leg[i].Foot.p.x, body_target.x, Action_Param.Max_Diff) ||
@@ -473,6 +476,22 @@ void keep_run()
 		}
 }
 
+static void finish_posture_if_ready(float elapsed, float duration)
+{
+    if (elapsed < duration)
+        return;
+
+    // 轨迹结束后最多再等 2 秒。截止拍已到位时按正常完成处理。
+    const bool reached = Judge_Keep_State();
+    if (!reached && elapsed < duration + 2.0f)
+        return;
+
+    posture_timed_out = !reached;
+    Action_Param.Launch_Flag = Finish;
+    ChangeDogState(Keep);
+    SetDogChangeAble(ENABLE);
+}
+
 /* ---------------------------------------下蹲----------------------------------------- */
 void squat_enter()
 {
@@ -492,19 +511,7 @@ void squat_run() // 执行动作
     GetTick();
     const float t = Time_Points_Param.Now_Tick - tick_start;
     Squat_Down(t, Action_Param.squat_tm, Action_Param.squat_x, Action_Param.squat_z);
-    if (t < Action_Param.squat_tm)
-        return;
-
-    const float squat_tolerance = 0.010f;
-    for (uint8_t i = 0; i < 4; ++i)
-    {
-        if (!Abs_Diff_Judge(leg[i].Foot.p.x, Action_Param.squat_x[i], squat_tolerance) ||
-            !Abs_Diff_Judge(leg[i].Foot.p.z, Action_Param.squat_z[i], squat_tolerance))
-            return;
-    }
-    Action_Param.Launch_Flag = Finish;
-    ChangeDogState(Keep);
-    SetDogChangeAble(ENABLE);
+    finish_posture_if_ready(t, Action_Param.squat_tm);
 }
 
 /* ---------------------------------------站立------------------------------------------ */
@@ -527,14 +534,7 @@ void stand_run(void) // 执行动作
     GetTick();
     float t = Time_Points_Param.Now_Tick - tick_start;
     Stand_Up(t, Action_Param.stand_tm, Action_Param.stand_height);
-    // [Codex 修改] 时间到且四脚实测到位，才交给 Keep 持续保持。
-    //增加了切换条件，原来没有
-    if (t >= Action_Param.stand_tm && Judge_Keep_State())
-    {
-        Action_Param.Launch_Flag = Finish;
-        ChangeDogState(Keep);
-        SetDogChangeAble(ENABLE);
-    }
+    finish_posture_if_ready(t, Action_Param.stand_tm);
 }
 
 void stand_exit(void)

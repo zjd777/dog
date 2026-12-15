@@ -58,6 +58,7 @@ extern action_param Action_Param;
 #ifdef __cplusplus
 extern "C" {
 #endif
+extern bool posture_timed_out; // 姿态超时后禁止行走，下一次姿态动作到位后解除。
 bool Is_Low_Posture(void);
 #ifdef __cplusplus
 }
