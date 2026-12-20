@@ -61,6 +61,7 @@ bool joint_limits_ok(uint8_t first_leg, uint8_t end_leg)
             joint_fault_id = 2U * i + (hip_out ? 0U : 1U);
             joint_fault_angle = (hip_out ? angle.Alpha : angle.Beta) / CHANGE_TO_RADIAN;
             joint_limit_fault = true;
+            capture_fault(Fault_JointLimit, joint_fault_id, 0U);
             return false;
         }
     }
@@ -106,14 +107,18 @@ static void update_remote_state()
     const uint8_t input = remote_input;
     const bool hold = (input & RemoteHold) != 0U;
     const bool allow_walk = (input & RemoteAllowWalk) != 0U;
-    if (!motor_all_feedback_ready() || !joint_limits_ok(0, 4) || (!hold && !allow_walk) || !SBUS_IsOnline())
+    const bool feedback_ready = motor_active_feedback_ready();
+    if (!feedback_ready || !joint_limits_ok(0, 4) || (!hold && !allow_walk) || !SBUS_IsOnline())
     {
         if (armed || joint_limit_fault)
         {
+            if (feedback_ready && !joint_limit_fault)
+                capture_fault(SBUS_IsOnline() ? Fault_InvalidSWB : Fault_RemoteOffline, UINT8_MAX, 0U);
             const Pos_motor zero_gains = {};
             Set_All_Motor_Param(&zero_gains);
             for (uint8_t id = 0; id < MOTOR_COUNT; ++id)
                 motor[id].target.T = 0.0f;
+            control_output_commit(false);
             ResetDogFSM();
         }
         armed = false;
@@ -132,6 +137,7 @@ static void update_remote_state()
         if (saw_hold && allow_walk && !stick_moved && posture_selected)
         {
             armed = true;
+            control_output_commit(true); // 首次起立开始计时，等待标定和 Start 不计时
             ChangeDogState(Stand);
         }
         saw_hold = hold;
@@ -150,7 +156,8 @@ static void update_remote_state()
         // 超时保持期间摇杆不能起步，重新选择姿态并到位后恢复。
         if (posture_timed_out ? (posture_selected && posture_changed) : change_posture)
             ChangeDogState(low_requested ? Squat : Stand);
-        else if (!posture_timed_out && allow_walk && posture_selected && stick_moved)
+        // 承重试验只允许姿态切换，避免进入尚未接入承重前馈的 Walk。
+        else if (!STAND_LOAD_TEST && !posture_timed_out && allow_walk && posture_selected && stick_moved)
         {
             Set_Walk_Dire(direction);
             ChangeDogState(Walk);
@@ -172,8 +179,6 @@ static void update_remote_state()
 void Task1ms_Callback(){
 	
 	if(control_system_init_bl)motor_task();
-    //测试函数
-	// if(control_system_init_bl)motor_control_text();
 
 }
 
@@ -217,14 +222,17 @@ uint8_t control_task_init(bool enable_imu)
  */
 void control_task()
 {
+    motor_uart_service();
     if (imu_enabled)
         IMU_Update();
 
     SBUS_Handle();
     // [Codex 修改] 单腿复测沿用原入口，目标力矩由该测试函数写入。
+    if (control_timeout_latched || feedback_fault_latched)
+        return;
     if (SINGLE_LEG_REMOTE_TEST)
         single_leg_remote_test();
-    else
+    else if (!FOUR_LEG_REMOTE_TEST)
         remote_input = read_remote_input();
 }
 
@@ -246,12 +254,20 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)
             return;
         }
         // 锁存后停止动作更新，TIM8 继续轮发清零后的指令。
-        if (joint_limit_fault)
+        if (joint_limit_fault || control_timeout_latched || feedback_fault_latched)
             return;
+        // 四腿测试沿用八台电机参考采集和 TIM3 节拍，避免正式状态机同时写力矩。
+        if (FOUR_LEG_REMOTE_TEST)
+        {
+            four_leg_remote_test();
+            return;
+        }
         Euler_Update(&Euler_Angle);
         update_remote_state();
         DogFSM();
-        /* 每 3 ms 执行一次动作状态机。 */
+        // 正式模式每 3 ms 完成一轮，Start 没有动作输出。
+        if (GetNowDogState() != Start)
+            control_output_commit(true);
     }
     else if (htim->Instance == TIM7)
     {

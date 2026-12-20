@@ -1,5 +1,7 @@
 
 #include "bsp_sbus.h"
+#include "UART.h"
+#include "control_task.h"
 #include "bsp.h"
 #include "string.h"
 
@@ -109,14 +111,23 @@ void SBUS_Reveive(uint8_t data)
             sbus_last_rx_tick = HAL_GetTick();
             sbus_frame_ok =((inBuffer[23] & ((1U << 2) | (1U << 3))) == 0U);
             // 双档 SWC 高档急停，原始中点 992 对应通道值 1500。
-            if (sbus_frame_ok && swc_raw(inBuffer) > 992U)
+            if (sbus_frame_ok && swc_raw(inBuffer) > 992U && !emergency_stop_latched)
+            {
                 emergency_stop_latched = 1U;
+                // 此时主循环还未解析触发急停的这一帧。
+                capture_fault(Fault_EmergencyStop, UINT8_MAX, swc_raw(inBuffer));
+            }
         }
     }
 }
 
 void HAL_UART_ErrorCallback(UART_HandleTypeDef *huart)
 {
+    if (huart == &huart2 || huart == &huart3)
+    {
+        motor_uart_error(huart);
+        return;
+    }
     if (huart != &huart5)
         return;
 

@@ -19,6 +19,31 @@
 #include "dog.h"
 #include "stdbool.h"
 #include "math.h"
+
+// 正式四足：0 沿用悬空零前馈，1 仅测试承重起立、保持和下蹲，禁止起步。
+#ifndef STAND_LOAD_TEST
+#define STAND_LOAD_TEST 0
+#endif
+
+// 首轮调试确认值。单腿、四腿遥控和正式悬空共用，X/Z 刚度 N/m、阻尼 N·s/m。
+#define SUSPENDED_KP 300.0f
+#define SUSPENDED_KD 11.0f
+#define SUSPENDED_PD {.Kp_x = SUSPENDED_KP, .Kd_x = SUSPENDED_KD, \
+                      .Kp_z = SUSPENDED_KP, .Kd_z = SUSPENDED_KD, .Feedforward_z = 0.0f}
+
+// 仅正式承重组允许使用较高限幅。遥控测试始终按悬空处理。
+#define LOAD_POSTURE_ACTIVE (STAND_LOAD_TEST && !SINGLE_LEG_REMOTE_TEST && !FOUR_LEG_REMOTE_TEST)
+#if LOAD_POSTURE_ACTIVE
+#define OUTPUT_TORQUE_LIMIT_NM 23.0f
+#else
+#define OUTPUT_TORQUE_LIMIT_NM 12.0f
+#endif
+
+// 独立前馈开关：实测后再开启。关闭时也跳过起立前的预加载等待。
+#ifndef STAND_FEEDFORWARD_ENABLE
+#define STAND_FEEDFORWARD_ENABLE 0
+#endif
+
 typedef enum
 {
   Launch = 0,

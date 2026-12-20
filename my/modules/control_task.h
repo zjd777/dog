@@ -23,6 +23,17 @@ extern "C"
 uint8_t control_task_init(bool enable_imu);
 void control_task ();
 bool joint_limits_ok(uint8_t first_leg, uint8_t end_leg);
+
+// 仅供调试记录，不影响保护及重新解锁。
+typedef enum {
+    Fault_None, Fault_EmergencyStop, Fault_JointLimit, Fault_MotorError,
+    Fault_FeedbackTimeout, Fault_InitTimeout, Fault_RemoteOffline, Fault_InvalidSWB,
+    Fault_ControlTimeout, // 有效控制期间连续 15 个 TIM8 节拍未提交
+    Fault_FeedbackMode, Fault_PositionJump, Fault_PositionResidual,
+    Fault_NonFiniteTorque, // 限幅前的输出轴力矩为 NaN 或正负无穷
+    Fault_USART2Rx, Fault_USART3Rx // 整路恢复，不能归因于某一台电机
+} Fault_Reason;
+void capture_fault(Fault_Reason reason, uint8_t motor_id, uint16_t swc_raw);
 #ifdef __cplusplus
 };
 

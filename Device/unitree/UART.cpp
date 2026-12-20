@@ -41,25 +41,49 @@ __attribute__((section (".AXI_SRAM"))) static uint8_t Usart10_recv_Data[USART10_
 __attribute__((section (".AXI_SRAM"))) static uint8_t SBUS_RX_Data[SBUS_RX_BUF_NUM]={
 	0x00,0x04,0x20,0x00,0x01,0x58,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x04
 };
-/**
- * @brief 串口的初始化
- * @param huart  串口编号
- * @param back 回调函数传参
- * @return void
- */
-void USART_RX485_init(UART_HandleTypeDef *huart,USART_Callback back){
-	HAL_RS485Ex_Init(huart,UART_DE_POLARITY_HIGH,2,2);
-    if(huart==&huart2){
-        Usart2_Callback_Function = back;
-    }else if(huart==&huart3){
-        Usart3_Callback_Function = back;
-    }
-    if(huart==&huart2){
-        HAL_UART_Receive_DMA(huart,Usart2_recv_Data, RS485_recv_Data_N);
-    }else if(huart==&huart3){
-        HAL_UART_Receive_DMA(huart,Usart3_recv_Data, RS485_recv_Data_N);
-    }
+volatile Motor_Uart_Debug uart_debug[2] = {}; // 两路独立，复位清零
 
+static HAL_StatusTypeDef start_motor_rx(UART_HandleTypeDef *huart)
+{
+    uint8_t *buffer = huart == &huart2 ? Usart2_recv_Data : Usart3_recv_Data;
+    return HAL_UART_Receive_DMA(huart, buffer, RS485_recv_Data_N);
+}
+
+HAL_StatusTypeDef USART_RX485_init(UART_HandleTypeDef *huart, USART_Callback back)
+{
+    const HAL_StatusTypeDef status = HAL_RS485Ex_Init(huart, UART_DE_POLARITY_HIGH, 2, 2);
+    if (status != HAL_OK)
+        return status;
+    if (huart == &huart2)
+        Usart2_Callback_Function = back;
+    else
+        Usart3_Callback_Function = back;
+    return start_motor_rx(huart);
+}
+
+void motor_uart_error(UART_HandleTypeDef *huart)
+{
+    auto &port = motor_uart_debug(huart);
+    ++port.error_count;
+    port.last_error = huart->ErrorCode;
+    if (huart->ErrorCode & HAL_UART_ERROR_DMA)
+    {
+        if (huart->hdmarx->ErrorCode != HAL_DMA_ERROR_NONE)
+            ++port.rx_dma_errors;
+        if (huart->hdmatx->ErrorCode != HAL_DMA_ERROR_NONE)
+            ++port.tx_dma_errors;
+    }
+    // HAL 的 UART_DMAError 可能同时结束收发。只在 RX 已停时申请恢复。
+    if (huart->RxState == HAL_UART_STATE_READY)
+        port.restart_pending = true;
+}
+
+HAL_StatusTypeDef USART_RX485_restart(UART_HandleTypeDef *huart)
+{
+    // 本工程 stm32h7xx_hal_uart.c 的 AbortReceive 会清 PE/FE/NE/ORE 并冲洗 RX。
+    // 它可能等待 DMA 停止，只从主循环调用，不中断 TX，也不重新初始化整个串口。
+    const HAL_StatusTypeDef status = HAL_UART_AbortReceive(huart);
+    return status == HAL_OK ? start_motor_rx(huart) : status;
 }
 
 /**
@@ -119,9 +143,19 @@ uint8_t UART_Transmit_Data(UART_HandleTypeDef *huart, uint8_t *Data,uint8_t len)
     __attribute__((section (".AXI_SRAM"))) static uint8_t Usart2_send_Data[RS485_Send_Data_N];
     __attribute__((section (".AXI_SRAM"))) static uint8_t Usart3_send_Data[RS485_Send_Data_N];
     uint8_t *Usart_send_Data = huart == &huart2 ? Usart2_send_Data : Usart3_send_Data;
-    for(uint8_t i=0;i<len;++i)Usart_send_Data[i] = Data[i];
-
-    return (HAL_UART_Transmit_DMA(huart, Usart_send_Data, len));
+    // 忙时上一帧可能仍由 DMA 读取，不能先覆盖发送缓冲区。
+    auto &port = motor_uart_debug(huart);
+    HAL_StatusTypeDef status = HAL_BUSY;
+    if (huart->gState == HAL_UART_STATE_READY)
+    {
+        for(uint8_t i=0;i<len;++i)Usart_send_Data[i] = Data[i];
+        status = HAL_UART_Transmit_DMA(huart, Usart_send_Data, len);
+    }
+    if (status == HAL_BUSY)
+        ++port.tx_busy;
+    else if (status != HAL_OK)
+        ++port.tx_errors;
+    return status;
 }
 
 /**

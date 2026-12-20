@@ -20,9 +20,15 @@ extern "C"
 
 #define MOTOR_COUNT 8U
 
-/* [Codex 修改] 1 为单腿遥控复测，0 恢复八电机四足启动。 */
+// 两个测试开关均为 0 时使用正式四足状态机。
 #ifndef SINGLE_LEG_REMOTE_TEST
-#define SINGLE_LEG_REMOTE_TEST 0
+#define SINGLE_LEG_REMOTE_TEST 1 // 仅初始化 single_leg_id 对应的两台电机。
+#endif
+#ifndef FOUR_LEG_REMOTE_TEST
+#define FOUR_LEG_REMOTE_TEST 0 // 八电机悬空对角步态测试，跳过起立。
+#endif
+#if SINGLE_LEG_REMOTE_TEST && FOUR_LEG_REMOTE_TEST
+#error "Select only one remote test mode"
 #endif
 
 /* 上层统一使用减速器输出端的 rad、rad/s、N·m，槽号不是通信 ID。 */
@@ -44,7 +50,7 @@ typedef struct
  * P约±65051 rad（多圈），W约±127 rad/s，T约±810 N·m；
  * K_p约0~1025.72 N·m/rad，K_w约0~1025.72 N·m/(rad/s)。
  * 厂家最大输出力矩23.7 N·m、最高转速30 rad/s（24V），非持续同时工作点。
- * 当前遥控测试：W限±0.5 rad/s，ID0/1的T限±0.9/±0.8 N·m，内置增益均为0。
+ * 两种遥控测试共用输出轴力矩限幅，电机内置增益均为 0。
  * 逆解关节角约束：髋[-100,+10]°，膝朝后时相对膝角[0,+170]°；须经标定转换到P。
  * 上述协议范围、关节角约束是说明，本结构体及发送层不自动实施限幅。
  */
@@ -62,8 +68,6 @@ typedef struct
 } Motor_Control;
 
 extern Motor_Control motor[MOTOR_COUNT];
-
-//测试结构体，可以删除
 
 typedef enum
 {
@@ -97,13 +101,17 @@ void Set_All_Motor_Param(const struct Pos_motor *param);
 
 // void motor_task_init();
 uint8_t motor_task_init(void);
+void motor_uart_service(void); // 主循环处理电机串口接收恢复
 bool motor_all_feedback_ready(void);
+bool motor_active_feedback_ready(void); // 运行中检查参与控制的电机，并记录首次故障。
+extern volatile bool control_timeout_latched; // TIM8 输出超时锁存，仅复位清除
+extern volatile bool feedback_fault_latched; // 模式或位置异常，锁存模式 0 至复位
+extern volatile bool torque_fault_latched; // 原始力矩非有限，锁存模式 0 至复位
+void motor_torque_fault(uint8_t id, float torque); // 通信 ID、限幅前输出轴力矩（N·m）
+void control_output_commit(bool active); // 解锁开始计时，完整更新后续期，撤力完成后停计
 void motor_task();
-//两个测试函数
-void motor_test(void);
-void motor_control_text();
-void single_leg_test(void);
 void single_leg_remote_test(void);
+void four_leg_remote_test(void);
 #ifdef __cplusplus
 };
 

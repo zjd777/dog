@@ -203,6 +203,7 @@ void Foot_Convert_To_Motor(Param *param, foot *Foot, Kine *Joint, Kine *Motor);
 bool Leg_Initpos_Reset(void);
 void leg_init(void);
 void Set_Motor_Target_Torque(LEG *leg);
+void Compute_Foot_Target_Torque(LEG *leg, const PD *gains, float feedforward_scale);
 void Apply_Foot_Target_Force(LEG *leg, const PD *gains, float feedforward_scale);
 void Set_Motor_Target_Pos(LEG *leg);
 void Get_Now_Pos_Spd(uint8_t legid);
@@ -212,6 +213,9 @@ void PD_Control(PD *Param, Point *Target_Pos, Point *Now_Pos, Point *VMC_Output)
 
 Point line_Generator(uint8_t legid, float start_x, float start_z, float end_x, float end_z, float T, float t);
 Point Cycloid_Generator(uint8_t legid, float start_x, float start_z, float s, float h, float T, float t);
+// 正式行走和遥控测试共用三次贝塞尔轨迹，返回足端位置（m），可同时输出速度（m/s）。
+Point bezier_trajectory(uint8_t legid, float start_x, float start_z, float end_x, float end_z,
+                        float max_z, float Delta_x, float Delta_z, float T, float t, Point *velocity);
 Point Bezier_Generator(uint8_t legid, float start_x, float start_z, float end_x, float end_z, float max_z, float Delta_x, float Delta_z, float T, float t);
 void Bezier_Trans(uint8_t legid, Point *Foot, Point *Bezier, float Delta_x, float Delta_z);
 void Bezier_Trans_Inv(uint8_t legid, Point *Foot, Point *Bezier, float Delta_x, float Delta_z);

@@ -364,6 +364,18 @@ void VMC_Jacobi_Matrix(LEG *leg, Param *param, Point *VMC_Output, Order *Motor_T
     const float tau_knee = j12 * VMC_Output->x + j22 * VMC_Output->z;
     Motor_Torque->Alpha = tau_hip * param->motor_Alpha_dir;
     Motor_Torque->Beta = tau_knee * param->motor_Beta_dir;
+
+    // 非有限力矩保护：见 DOG_四足控制与安全验收方案.md 第 1、4 节。
+    // 各路径共用此出口。必须先检查再限幅，否则 fminf/fmaxf 可把 NaN 变成满力矩。
+    if (!isfinite(Motor_Torque->Alpha))
+        motor_torque_fault(2U * param->id + param->motor_Alpha_id, Motor_Torque->Alpha);
+    else if (!isfinite(Motor_Torque->Beta))
+        motor_torque_fault(2U * param->id + param->motor_Beta_id, Motor_Torque->Beta);
+    else
+        return;
+
+    // 任一关节异常，整条腿本次结果作废，TIM8 对所有参与电机发模式 0。
+    *Motor_Torque = (Order){0};
 }
 
 /**
@@ -427,17 +439,10 @@ void Set_Motor_Target_Torque(LEG *leg)
     // 再次进入位控时，从反馈姿态重新建立选支参考。
     position_target_initialized[leg->const_param.id] = false;
 
-    if (leg->Motor_Torque.Alpha >= 33.5f)
-        leg->Motor_Torque.Alpha = 33.5f;
-
-    if (leg->Motor_Torque.Alpha <= -33.5f)
-        leg->Motor_Torque.Alpha = -33.5f;
-
-    if (leg->Motor_Torque.Beta >= 33.5f)
-        leg->Motor_Torque.Beta = 33.5f;
-
-    if (leg->Motor_Torque.Beta <= -33.5f)
-        leg->Motor_Torque.Beta = -33.5f;
+    // 原始力矩已在雅可比出口检查。所有力控路径写入电机目标前统一限幅。
+    const float limit = OUTPUT_TORQUE_LIMIT_NM;
+    leg->Motor_Torque.Alpha = fminf(limit, fmaxf(-limit, leg->Motor_Torque.Alpha));
+    leg->Motor_Torque.Beta = fminf(limit, fmaxf(-limit, leg->Motor_Torque.Beta));
 
     motor[leg->const_param.motor_Alpha_id + 2 * leg->const_param.id].target.T = leg->Motor_Torque.Alpha;
     motor[leg->const_param.motor_Beta_id + 2 * leg->const_param.id].target.T = leg->Motor_Torque.Beta;
@@ -513,7 +518,7 @@ void leg_init() // 更换电机只需改此部分
     // 腿2
     id = Leg_Rear_Left;
     leg[id].const_param.motor_Alpha_id = 0;
-    leg[id].const_param.motor_Alpha_dir = -1;
+    leg[id].const_param.motor_Alpha_dir = -1; // 大腿从后方靠近竖直时，4 号电机读数减小。
     leg[id].const_param.start_motor_Alpha = 0.892914414f;
 
     leg[id].const_param.motor_Beta_id = 1;
@@ -779,13 +784,10 @@ void Cycloid(uint8_t legid, float start_x, float start_z, float end_x, float max
  * @param gains X、Z 方向的足端刚度（N/m）和阻尼（N·s/m）。
  * @param feedforward_scale 竖直支撑前馈的比例。
  * @details 用位置误差和速度误差算虚拟力，经雅可比转置换成输出轴力矩。
- *          保持时目标速度为零。力矩限幅后写入电机目标，由 TIM8 周期发送。
+ *          保持时目标速度为零。Set_Motor_Target_Torque 统一限幅后写入电机目标。
  */
-void Apply_Foot_Target_Force(LEG *leg, const PD *gains, float feedforward_scale)
+void Compute_Foot_Target_Torque(LEG *leg, const PD *gains, float feedforward_scale)
 {
-    // [Codex 修改] 起立、保持和行走共用的输出轴力矩上限，单位 N·m。
-    const float hip_limit = 23.0f;
-    const float knee_limit = 23.0f;
     leg->VMC_Output_Force = (Point){
         gains->Kp_x * (leg->Foot_Target.p.x - leg->Foot.p.x) +
         gains->Kd_x * (leg->Foot_Target.v.x - leg->Foot.v.x),
@@ -795,13 +797,13 @@ void Apply_Foot_Target_Force(LEG *leg, const PD *gains, float feedforward_scale)
         gains->Feedforward_z * feedforward_scale
     };
     VMC_Jacobi_Matrix(leg, &leg->const_param, &leg->VMC_Output_Force, &leg->Motor_Torque);
-    leg->Motor_Torque.Alpha = fminf(hip_limit, fmaxf(-hip_limit, leg->Motor_Torque.Alpha));
-    leg->Motor_Torque.Beta = fminf(knee_limit, fmaxf(-knee_limit, leg->Motor_Torque.Beta));
-    Set_Motor_Target_Torque(leg);
 }
 
-static Point bezier_trajectory(uint8_t legid, float start_x, float start_z, float end_x, float end_z,
-                               float max_z, float Delta_x, float Delta_z, float T, float t, Point *velocity);
+void Apply_Foot_Target_Force(LEG *leg, const PD *gains, float feedforward_scale)
+{
+    Compute_Foot_Target_Torque(leg, gains, feedforward_scale);
+    Set_Motor_Target_Torque(leg);
+}
 
 static void track_bezier(uint8_t legid, float start_x, float start_z, float end_x, float end_z,
                          float max_z, float Delta_x, float Delta_z, float T, float t,
@@ -929,7 +931,7 @@ Point Bezier_Generator(uint8_t legid, float start_x, float start_z, float end_x,
     return bezier_trajectory(legid, start_x, start_z, end_x, end_z, max_z, Delta_x, Delta_z, T, t, NULL);
 }
 
-static Point bezier_trajectory(uint8_t legid, float start_x, float start_z, float end_x, float end_z,
+Point bezier_trajectory(uint8_t legid, float start_x, float start_z, float end_x, float end_z,
                                float max_z, float Delta_x, float Delta_z, float T, float t, Point *velocity)
 {
     // 初始化

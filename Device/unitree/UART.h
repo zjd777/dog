@@ -33,7 +33,33 @@
 typedef void (*USART_Callback)(UART_HandleTypeDef *Header, uint8_t *Buffer);
 
 
-void USART_RX485_init(UART_HandleTypeDef *huart,USART_Callback back);
+#ifdef __cplusplus
+extern "C"
+#endif
+void motor_uart_error(UART_HandleTypeDef *huart);
+
+#ifdef __cplusplus
+// uart_debug[0] 为 USART2，[1] 为 USART3。错误码和状态值沿用 STM32 HAL。
+struct Motor_Uart_Debug {
+    uint32_t error_count, last_error;
+    uint32_t rx_dma_errors, tx_dma_errors;
+    uint32_t tx_busy, tx_errors;
+    uint32_t bad_header, bad_crc, bad_id;
+    uint32_t last_frame_ms; // 最近一帧通过帧头、CRC、ID 和串口检查的时间
+    uint32_t restart_count, restart_failures, resync_count;
+    HAL_StatusTypeDef last_restart_status;
+    uint32_t last_attempt_ms; // 启动轮询或上次重启的时间，不能代替真实回包时间
+    bool restart_pending, waiting_frame, frame_received;
+};
+extern volatile Motor_Uart_Debug uart_debug[2];
+inline volatile Motor_Uart_Debug &motor_uart_debug(UART_HandleTypeDef *uart)
+{
+    return uart_debug[uart == &huart2 ? 0 : 1];
+}
+#endif
+
+HAL_StatusTypeDef USART_RX485_init(UART_HandleTypeDef *huart,USART_Callback back);
+HAL_StatusTypeDef USART_RX485_restart(UART_HandleTypeDef *huart);
 
 void USART_init(UART_HandleTypeDef *huart,USART_Callback back);
 

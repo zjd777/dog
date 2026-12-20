@@ -33,8 +33,6 @@
 //#define STEP_LENGTH 0.15f
 //#define STEP_HEIGHT 0.05f
 
-// 悬空测试时足端不承重，关闭支撑腿的竖直前馈（N）。
-#define WALK_SUPPORT_FEEDFORWARD_Z 0.0f
 // 每半周期首尾各留 0.1 s 四脚转移承重，单位 s。
 #define WALK_TRANSFER_S 0.10f
 
@@ -54,20 +52,9 @@ GaitParam gait_param = {
     .t = 0,                // 当前时间
     .last_t = 0,           // 暂存上次的时间,用于支撑摆动腿切换
 
-    .VMC_Swing_Walk = {
-        {.Kp_x = 300.0f, .Kd_x = 8.0f, .Kp_z = 300.0f, .Kd_z = 8.0f},
-        {.Kp_x = 300.0f, .Kd_x = 8.0f, .Kp_z = 300.0f, .Kd_z = 8.0f},
-        {.Kp_x = 300.0f, .Kd_x = 8.0f, .Kp_z = 300.0f, .Kd_z = 8.0f},
-        {.Kp_x = 300.0f, .Kd_x = 8.0f, .Kp_z = 300.0f, .Kd_z = 8.0f},
-    },
-
-    // 正常和低姿态行走共用支撑相增益，与摆动相一致。
-    .VMC_Stance_Walk = {
-        {.Kp_x = 300.0f, .Kd_x = 8.0f, .Kp_z = 300.0f, .Kd_z = 8.0f, .Feedforward_z = WALK_SUPPORT_FEEDFORWARD_Z},
-        {.Kp_x = 300.0f, .Kd_x = 8.0f, .Kp_z = 300.0f, .Kd_z = 8.0f, .Feedforward_z = WALK_SUPPORT_FEEDFORWARD_Z},
-        {.Kp_x = 300.0f, .Kd_x = 8.0f, .Kp_z = 300.0f, .Kd_z = 8.0f, .Feedforward_z = WALK_SUPPORT_FEEDFORWARD_Z},
-        {.Kp_x = 300.0f, .Kd_x = 8.0f, .Kp_z = 300.0f, .Kd_z = 8.0f, .Feedforward_z = WALK_SUPPORT_FEEDFORWARD_Z},
-    },
+    // 当前只开放悬空行走，摆动和支撑共用悬空增益，竖直前馈均为零。
+    .VMC_Swing_Walk = {SUSPENDED_PD, SUSPENDED_PD, SUSPENDED_PD, SUSPENDED_PD},
+    .VMC_Stance_Walk = {SUSPENDED_PD, SUSPENDED_PD, SUSPENDED_PD, SUSPENDED_PD},
 
     .VMC_Euler_Walk = {0.0035, 0.000005, 0.5}, //
     .Yaw_max = 0.05,
