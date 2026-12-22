@@ -17,6 +17,7 @@
 #include "dog.h"
 #include "walk.h"
 #include "math.h"
+#include <stdlib.h>
 #include "stm32h7xx.h"
 // #include "sbus.h"
 #include "bsp_sbus.h"
@@ -49,11 +50,14 @@ GroundForward在楼梯上往上跳 脚在楼梯中间 身体靠左防止掉下�
 拨上去正走 拨下来反走
 */
 
+// 保留原摇杆识别范围，原 ±40 换算为 SBUS 原始值 ±64。
+#define OBS_STICK_WINDOW 64
+
 float std_step_length[3] = {0.1, 0.08, 0.035};
 //用来处理遥控发来的数据，把通道的值转换成步态参数，写进全局变量Action_Param，gait_param让waik_away来读取
 void GamePad_Control_Obs(void)
 {
-	if ((fabs(g_sbus_channels[2] - 1500.0f) <= 40) && (fabs(g_sbus_channels[3] - 1000.0f)) <= 40 && (g_sbus_channels[5] == 1000))
+	if ((abs(g_sbus_channels[2] - SBUS_MID) <= OBS_STICK_WINDOW) && (abs(g_sbus_channels[3] - SBUS_LOW)) <= OBS_STICK_WINDOW && (g_sbus_channels[5] == SBUS_LOW))
 	{
 		if (GetNextDogState() != Jump)
 		{
@@ -63,7 +67,7 @@ void GamePad_Control_Obs(void)
 		}
 	}
 	// 后空翻暂缓，保留原遥控分支。
-//	else if ((fabs(g_sbus_channels[2] - 1500.0f) <= 40) && ((fabs(g_sbus_channels[3] - 2000.0f)) <= 40) && (g_sbus_channels[5] == 1000))
+//	else if ((abs(g_sbus_channels[2] - SBUS_MID) <= OBS_STICK_WINDOW) && ((abs(g_sbus_channels[3] - SBUS_HIGH)) <= OBS_STICK_WINDOW) && (g_sbus_channels[5] == SBUS_LOW))
 //	{
 //		if (GetNextDogState() != Backflip)
 //		{
@@ -73,7 +77,7 @@ void GamePad_Control_Obs(void)
 //		}
 //	}
 	
-	else if ((fabs(g_sbus_channels[2] - 2000.0f) <= 40) && ((fabs(g_sbus_channels[3] - 1500.0f)) <= 40) && (g_sbus_channels[5] == 1000))
+	else if ((abs(g_sbus_channels[2] - SBUS_HIGH) <= OBS_STICK_WINDOW) && ((abs(g_sbus_channels[3] - SBUS_MID)) <= OBS_STICK_WINDOW) && (g_sbus_channels[5] == SBUS_LOW))
 	{
 		SetDogChangeAble(ENABLE);
 		ChangeDogState(Stand);
@@ -85,7 +89,7 @@ void GamePad_Control_Obs(void)
 		Action_Param.stand_height[3] = 0.2f;
 	}
 
-	else if ((fabs(g_sbus_channels[2] - 1000.0f) <= 40) && ((fabs(g_sbus_channels[3] - 1500.0f)) <= 40) && (g_sbus_channels[5] == 1000))
+	else if ((abs(g_sbus_channels[2] - SBUS_LOW) <= OBS_STICK_WINDOW) && ((abs(g_sbus_channels[3] - SBUS_MID)) <= OBS_STICK_WINDOW) && (g_sbus_channels[5] == SBUS_LOW))
 	{
 		Action_Param.stand_height[0] = 0.1475f;
 		Action_Param.stand_height[1] = 0.1475f;
@@ -98,7 +102,7 @@ void GamePad_Control_Obs(void)
 		Change_Ctrl_State(Pos_Ctrl);
 
 	}
-	else if ((fabs(g_sbus_channels[2] - 1500.0f) <= 40) && ((fabs(g_sbus_channels[3] - 1500.0f)) <= 40) && (g_sbus_channels[5] == 1000))
+	else if ((abs(g_sbus_channels[2] - SBUS_MID) <= OBS_STICK_WINDOW) && ((abs(g_sbus_channels[3] - SBUS_MID)) <= OBS_STICK_WINDOW) && (g_sbus_channels[5] == SBUS_LOW))
 	{
 		if (GetNextDogState() != Keep)
 		{
@@ -106,7 +110,7 @@ void GamePad_Control_Obs(void)
 			ChangeDogState(Keep);
 		}
 	}
-	else if ((fabs(g_sbus_channels[2] - 1500.0f) <= 40) && ((fabs(g_sbus_channels[3] - 1500.0f)) <= 40) && (g_sbus_channels[5] == 2000))
+	else if ((abs(g_sbus_channels[2] - SBUS_MID) <= OBS_STICK_WINDOW) && ((abs(g_sbus_channels[3] - SBUS_MID)) <= OBS_STICK_WINDOW) && (g_sbus_channels[5] == SBUS_HIGH))
 	{
 		if (GetNextDogState() != Walk)
 		{
@@ -115,7 +119,7 @@ void GamePad_Control_Obs(void)
 		}
 	}
 
-	if ((g_sbus_channels[4] == 1000) && (GetNowDogState() == Keep))
+	if ((g_sbus_channels[4] == SBUS_LOW) && (GetNowDogState() == Keep))
 	{
 		gait_param.step_height = 0.045f;
 		gait_param.term = 0.8f;
@@ -126,7 +130,7 @@ void GamePad_Control_Obs(void)
 		Change_Ctrl_State(Force_Ctrl);
 		Change_Dog_Pitch_State(Follow_Ground);
 	}
-	else if ((g_sbus_channels[4] == 1500) && (GetNowDogState() == Keep) /* && (Backfliptype != Second_Flip) */) // 斜坡+在路上走
+	else if ((g_sbus_channels[4] == SBUS_MID) && (GetNowDogState() == Keep) /* && (Backfliptype != Second_Flip) */) // 斜坡+在路上走
 	{
 		gait_param.step_height = 0.05f;
 		gait_param.term = 0.3f;
@@ -137,7 +141,7 @@ void GamePad_Control_Obs(void)
 		Change_Ctrl_State(Pos_Ctrl);
 		Change_Dog_Pitch_State(Follow_Dog);
 	}
-	else if ((g_sbus_channels[4] == 2000) && (GetNowDogState() == Keep)) // 微调步态
+	else if ((g_sbus_channels[4] == SBUS_HIGH) && (GetNowDogState() == Keep)) // 微调步态
 	{
 		gait_param.step_height = 0.02f;
 		gait_param.term = 0.4f;
@@ -149,19 +153,19 @@ void GamePad_Control_Obs(void)
 		Change_Dog_Pitch_State(Follow_Ground);
 	}
 
-	if ((g_sbus_channels[6] == 2000) && (GetNowDogState() != Walk))
+	if ((g_sbus_channels[6] == SBUS_HIGH) && (GetNowDogState() != Walk))
 	{
 		Set_Walk_Dire(Back);
 	}
-	else if ((g_sbus_channels[6] == 1000) && (GetNowDogState() != Walk))
+	else if ((g_sbus_channels[6] == SBUS_LOW) && (GetNowDogState() != Walk))
 	{
 		Set_Walk_Dire(Front);
 	}
 	
-	float CHx = g_sbus_channels[0] - 1500.0f;
-	float CHy = g_sbus_channels[1] - 1500.0f;
+	float CHx = g_sbus_channels[0] - SBUS_MID;
+	float CHy = g_sbus_channels[1] - SBUS_MID;
 
-	if (sqrtf(CHx * CHx + CHy * CHy) < 200.0f)
+	if (sqrtf(CHx * CHx + CHy * CHy) < SBUS_STICK_THRESHOLD)
 	{
 		Euler_Angle.Gamepad_Last_Yaw = 0;
 		Euler_Angle.Target_Yaw = Euler_Angle.Yaw;
@@ -169,15 +173,15 @@ void GamePad_Control_Obs(void)
 	}
 	else
 	{
-		if (g_sbus_channels[4] == 1000)
+		if (g_sbus_channels[4] == SBUS_LOW)
 		{
 			gait_param.std_step_length = std_step_length[0];
 		}
-		else if (g_sbus_channels[4] == 1500)
+		else if (g_sbus_channels[4] == SBUS_MID)
 		{
 			gait_param.std_step_length = std_step_length[1];
 		}
-		else if (g_sbus_channels[4] == 2000)
+		else if (g_sbus_channels[4] == SBUS_HIGH)
 		{
 			gait_param.std_step_length = std_step_length[2];
 		}
@@ -217,7 +221,7 @@ void GamePad_Control_Obs(void)
 
 void GamePad_Control_Country(void)
 {
-	if ((fabs(g_sbus_channels[2] - 1500.0f) <= 40) && (fabs(g_sbus_channels[3] - 1000.0f)) <= 40 && (g_sbus_channels[5]) == 1000)
+	if ((abs(g_sbus_channels[2] - SBUS_MID) <= OBS_STICK_WINDOW) && (abs(g_sbus_channels[3] - SBUS_LOW)) <= OBS_STICK_WINDOW && (g_sbus_channels[5]) == SBUS_LOW)
 	{
 		if (GetNextDogState() != Jump)
 		{
@@ -226,7 +230,7 @@ void GamePad_Control_Country(void)
 			ChangeDogState(Jump);
 		}
 	}
-//	else if ((fabs(g_sbus_channels[2] - 1500.0f) <= 40) && ((fabs(g_sbus_channels[3] - 2000.0f)) <= 40) && (g_sbus_channels[5]) == 1000)
+//	else if ((abs(g_sbus_channels[2] - SBUS_MID) <= OBS_STICK_WINDOW) && ((abs(g_sbus_channels[3] - SBUS_HIGH)) <= OBS_STICK_WINDOW) && (g_sbus_channels[5]) == SBUS_LOW)
 //	{
 //		if (GetNextDogState() != Backflip)
 //		{
@@ -235,7 +239,7 @@ void GamePad_Control_Country(void)
 //			ChangeDogState(Backflip);
 //		}
 //	}
-	else if ((fabs(g_sbus_channels[2] - 1500.0f) <= 40) && ((fabs(g_sbus_channels[3] - 1500.0f)) <= 40) && (g_sbus_channels[5]) == 1000)
+	else if ((abs(g_sbus_channels[2] - SBUS_MID) <= OBS_STICK_WINDOW) && ((abs(g_sbus_channels[3] - SBUS_MID)) <= OBS_STICK_WINDOW) && (g_sbus_channels[5]) == SBUS_LOW)
 	{
 		if (GetNextDogState() != Keep)
 		{
@@ -243,7 +247,7 @@ void GamePad_Control_Country(void)
 			ChangeDogState(Keep);
 		}
 	}
-	else if ((fabs(g_sbus_channels[2] - 1500.0f) <= 40) && ((fabs(g_sbus_channels[3] - 1500.0f)) <= 40) && (g_sbus_channels[5]) == 2000)
+	else if ((abs(g_sbus_channels[2] - SBUS_MID) <= OBS_STICK_WINDOW) && ((abs(g_sbus_channels[3] - SBUS_MID)) <= OBS_STICK_WINDOW) && (g_sbus_channels[5]) == SBUS_HIGH)
 	{
 		if (GetNextDogState() != Walk)
 		{
@@ -252,9 +256,9 @@ void GamePad_Control_Country(void)
 		}
 	}
 
-	if ((g_sbus_channels[4] == 1000) && (GetNowDogState() == Keep))
+	if ((g_sbus_channels[4] == SBUS_LOW) && (GetNowDogState() == Keep))
 	{
-//		if(g_sbus_channels[7] == 1000) // 下台阶
+//		if(g_sbus_channels[7] == SBUS_LOW) // 下台阶
 //		{
 				gait_param.step_height = 0.05f;
 				gait_param.term = 0.65f;
@@ -265,7 +269,7 @@ void GamePad_Control_Country(void)
 				Change_Ctrl_State(Force_Ctrl);
 				Change_Dog_Pitch_State(Follow_Ground);
 //		}
-//		if(g_sbus_channels[7] == 1500) // 双木桥走
+//		if(g_sbus_channels[7] == SBUS_MID) // 双木桥走
 //		{
 //				gait_param.step_height = 0.02f;
 //				gait_param.term = 0.5f;
@@ -277,7 +281,7 @@ void GamePad_Control_Country(void)
 //				Change_Dog_Pitch_State(Follow_Ground);
 //		}
 	}
-	else if ((g_sbus_channels[4] == 1500) && (GetNowDogState() == Keep) /* && (Backfliptype != Second_Flip) */) // 斜坡+在路上走
+	else if ((g_sbus_channels[4] == SBUS_MID) && (GetNowDogState() == Keep) /* && (Backfliptype != Second_Flip) */) // 斜坡+在路上走
 	{
 		gait_param.step_height = 0.05f;
 		gait_param.term = 0.15f;
@@ -288,7 +292,7 @@ void GamePad_Control_Country(void)
 		Change_Ctrl_State(Pos_Ctrl);
 		Change_Dog_Pitch_State(Follow_Ground);
 	}
-	else if ((g_sbus_channels[4] == 2000) && (GetNowDogState() == Keep)) // 微调步态
+	else if ((g_sbus_channels[4] == SBUS_HIGH) && (GetNowDogState() == Keep)) // 微调步态
 	{
 		gait_param.step_height = 0.04f;
 		gait_param.term = 0.5f;
@@ -300,19 +304,19 @@ void GamePad_Control_Country(void)
 		Change_Dog_Pitch_State(Follow_Ground);
 	}
 
-	if ((g_sbus_channels[6] == 2000) && (GetNowDogState() != Walk))
+	if ((g_sbus_channels[6] == SBUS_HIGH) && (GetNowDogState() != Walk))
 	{
 		Set_Walk_Dire(Back);
 	}
-	else if ((g_sbus_channels[6] == 1000) && (GetNowDogState() != Walk))
+	else if ((g_sbus_channels[6] == SBUS_LOW) && (GetNowDogState() != Walk))
 	{
 		Set_Walk_Dire(Front);
 	}
 	
-	float CHx = g_sbus_channels[0] - 1500.0f;
-	float CHy = g_sbus_channels[1] - 1500.0f;
+	float CHx = g_sbus_channels[0] - SBUS_MID;
+	float CHy = g_sbus_channels[1] - SBUS_MID;
 
-	if (sqrtf(CHx * CHx + CHy * CHy) < 200.0f)
+	if (sqrtf(CHx * CHx + CHy * CHy) < SBUS_STICK_THRESHOLD)
 	{
 		Euler_Angle.Gamepad_Last_Yaw = 0;
 		Euler_Angle.Target_Yaw = Euler_Angle.Yaw;
@@ -320,15 +324,15 @@ void GamePad_Control_Country(void)
 	}
 	else
 	{
-		if (g_sbus_channels[4] == 1000)
+		if (g_sbus_channels[4] == SBUS_LOW)
 		{
 			gait_param.std_step_length = std_step_length[0];
 		}
-		else if (g_sbus_channels[4] == 1500)
+		else if (g_sbus_channels[4] == SBUS_MID)
 		{
 			gait_param.std_step_length = std_step_length[1];
 		}
-		else if (g_sbus_channels[4] == 2000)
+		else if (g_sbus_channels[4] == SBUS_HIGH)
 		{
 			gait_param.std_step_length = std_step_length[2];
 		}

@@ -440,7 +440,7 @@ void Set_Motor_Target_Torque(LEG *leg)
     position_target_initialized[leg->const_param.id] = false;
 
     // 原始力矩已在雅可比出口检查。所有力控路径写入电机目标前统一限幅。
-    const float limit = OUTPUT_TORQUE_LIMIT_NM;
+    const float limit = LOAD_POSTURE_ACTIVE ? 23.0f : 12.0f; // 输出轴限幅，单位 N·m
     leg->Motor_Torque.Alpha = fminf(limit, fmaxf(-limit, leg->Motor_Torque.Alpha));
     leg->Motor_Torque.Beta = fminf(limit, fmaxf(-limit, leg->Motor_Torque.Beta));
 
@@ -902,8 +902,9 @@ Point Cycloid_Generator(uint8_t legid, float start_x, float start_z, float s, fl
 
     if (T != 0)
     {
-        float fai = 2 * PI * Now_Discrete_Time_Point / T;
-        Target_Pos.x = (s) * (fai - sinf(fai)) / (2 * PI) + start_x;
+        const float two_pi = 2.0f * 3.14159265f; // 一整圈的弧度
+        float fai = two_pi * Now_Discrete_Time_Point / T;
+        Target_Pos.x = (s) * (fai - sinf(fai)) / two_pi + start_x;
         Target_Pos.z = start_z - h * (1 - cosf(fai)) / 2.0f;
     }
     else
@@ -1025,9 +1026,6 @@ void Bezier_Trans_Inv(uint8_t legid, Point *Foot, Point *Bezier, float Delta_x, 
     Foot->z = Delta_z - Bezier->z;
 }
 
-#define FILTER_N 10
-#define FIRST_LAG_PROPORTION 0.4
-
 /**
  * @brief 限幅平均滤波法,滤去高频噪声(抖动),且避免剧烈突变(剧烈响声+拉扯机构)
  * @param Input_Value 输入解算值
@@ -1038,8 +1036,10 @@ void Bezier_Trans_Inv(uint8_t legid, Point *Foot, Point *Bezier, float Delta_x, 
 float VMC_Filter(float Input_Value, float filter_buf[], float Max_AMP, float first_order_value, float first_order_last_value)
 {
     first_order_last_value = Input_Value;
-    return (1 - FIRST_LAG_PROPORTION) * first_order_value + FIRST_LAG_PROPORTION * Input_Value;
+    const double weight = 0.4; // 本次输入的权重
+    return (1 - weight) * first_order_value + weight * Input_Value;
     /*
+    const int FILTER_N = 10;
     int i;
     float filter_sum = 0;
     filter_buf[FILTER_N - 1] = Input_Value;

@@ -17,7 +17,7 @@ volatile uint8_t sbus_new_cmd = 0;
 
 // data-caching mechanism  数据缓存
 uint8_t inBuffer[SBUS_RECV_MAX] = {0};
-uint8_t failsafe_status = SBUS_SIGNAL_FAILSAFE;
+volatile uint8_t failsafe_status = SBUS_SIGNAL_FAILSAFE;
 
 uint8_t sbus_data[SBUS_RECV_MAX] = {0};
 int16_t g_sbus_channels[18] = {0};
@@ -35,54 +35,30 @@ static uint16_t swc_raw(const uint8_t *frame)
     return ((frame[9] >> 2) | (frame[10] << 6)) & 0x07FFU;
 }
 
-// Parses SBUS data into channel values  解析SBUS的数据，转化成通道数值。
-static int SBUS_Parse_Data(void)
+// 主循环只解析已取出的完整帧，临时通道不会被 TIM3 读到。
+static void SBUS_Parse_Data(const uint8_t *frame, int16_t *channels)
 {
-    g_sbus_channels[0]  = ((sbus_data[1] | sbus_data[2] << 8) & 0x07FF);
-    g_sbus_channels[1]  = ((sbus_data[2] >> 3 | sbus_data[3] << 5) & 0x07FF);
-    g_sbus_channels[2]  = ((sbus_data[3] >> 6 | sbus_data[4] << 2 | sbus_data[5] << 10) & 0x07FF);
-    g_sbus_channels[3]  = ((sbus_data[5] >> 1 | sbus_data[6] << 7) & 0x07FF);
-    g_sbus_channels[4]  = ((sbus_data[6] >> 4 | sbus_data[7] << 4) & 0x07FF);
-    g_sbus_channels[5]  = ((sbus_data[7] >> 7 | sbus_data[8] << 1 | sbus_data[9] << 9) & 0x07FF);
-    g_sbus_channels[6]  = swc_raw(sbus_data);
-    g_sbus_channels[7]  = ((sbus_data[10] >> 5 | sbus_data[11] << 3) & 0x07FF);
-    g_sbus_channels[8]  = ((sbus_data[12] | sbus_data[13] << 8) & 0x07FF);
-    g_sbus_channels[9]  = ((sbus_data[13] >> 3 | sbus_data[14] << 5) & 0x07FF);
-    #ifdef ALL_CHANNELS
-    g_sbus_channels[10] = ((sbus_data[14] >> 6 | sbus_data[15] << 2 | sbus_data[16] << 10) & 0x07FF);
-    g_sbus_channels[11] = ((sbus_data[16] >> 1 | sbus_data[17] << 7) & 0x07FF);
-    g_sbus_channels[12] = ((sbus_data[17] >> 4 | sbus_data[18] << 4) & 0x07FF);
-    g_sbus_channels[13] = ((sbus_data[18] >> 7 | sbus_data[19] << 1 | sbus_data[20] << 9) & 0x07FF);
-    g_sbus_channels[14] = ((sbus_data[20] >> 2 | sbus_data[21] << 6) & 0x07FF);
-    g_sbus_channels[15] = ((sbus_data[21] >> 5 | sbus_data[22] << 3) & 0x07FF);
+    channels[0]  = ((frame[1] | frame[2] << 8) & 0x07FF);
+    channels[1]  = ((frame[2] >> 3 | frame[3] << 5) & 0x07FF);
+    channels[2]  = ((frame[3] >> 6 | frame[4] << 2 | frame[5] << 10) & 0x07FF);
+    channels[3]  = ((frame[5] >> 1 | frame[6] << 7) & 0x07FF);
+    channels[4]  = ((frame[6] >> 4 | frame[7] << 4) & 0x07FF);
+    channels[5]  = ((frame[7] >> 7 | frame[8] << 1 | frame[9] << 9) & 0x07FF);
+    channels[6]  = swc_raw(frame);
+    channels[7]  = ((frame[10] >> 5 | frame[11] << 3) & 0x07FF);
+    channels[8]  = ((frame[12] | frame[13] << 8) & 0x07FF);
+    channels[9]  = ((frame[13] >> 3 | frame[14] << 5) & 0x07FF);
+    #if SBUS_ALL_CHANNELS || defined(ALL_CHANNELS)
+    channels[10] = ((frame[14] >> 6 | frame[15] << 2 | frame[16] << 10) & 0x07FF);
+    channels[11] = ((frame[16] >> 1 | frame[17] << 7) & 0x07FF);
+    channels[12] = ((frame[17] >> 4 | frame[18] << 4) & 0x07FF);
+    channels[13] = ((frame[18] >> 7 | frame[19] << 1 | frame[20] << 9) & 0x07FF);
+    channels[14] = ((frame[20] >> 2 | frame[21] << 6) & 0x07FF);
+    channels[15] = ((frame[21] >> 5 | frame[22] << 3) & 0x07FF);
     #endif
-
-    // SBUS原始值192/992/1792统一换算为控制端使用的1000/1500/2000。
-    //原来的没有进行值的换算
-    for (uint8_t i = 0U; i < 10U; ++i)
-        g_sbus_channels[i] = g_sbus_channels[i] * 5 / 8 + 880;
-
-    // 安全检测，检测是否失联或者数据错误
-    // Security detection to check for lost connections or data errors
-    failsafe_status = SBUS_SIGNAL_OK;
-    if (sbus_data[23] & (1 << 2))
-    {
-        failsafe_status = SBUS_SIGNAL_LOST;
-        printf("SBUS_SIGNAL_LOST\n");
-        // lost contact errors  遥控器失联错误
-    }
-    else if (sbus_data[23] & (1 << 3))
-    {
-        failsafe_status = SBUS_SIGNAL_FAILSAFE;
-        printf("SBUS_SIGNAL_FAILSAFE\n");
-        // data loss error  数据丢失错误
-    }
-    return failsafe_status;
 }
 
-// Receives SBUS cache data  接收SBUS的缓存数据
-//每次接受一次字节直到接受完完整一帧，复制完整帧到sbus_data[]，复制完整帧到sbus_data[]
-//在中断里被调用，就先使用IT把
+// UART5 逐字节接收，仅将完整有效帧交给主循环。
 void SBUS_Reveive(uint8_t data)
 {
     // If the protocol start flag is met, data is received  如果符合协议开始标志，则开始接收数据
@@ -106,12 +82,22 @@ void SBUS_Reveive(uint8_t data)
         sbus_start = 0;
         if (inBuffer[SBUS_RECV_MAX - 1] == SBUS_END)
         {
-            memcpy(sbus_data, inBuffer, SBUS_RECV_MAX);
-            sbus_new_cmd = 1;
+            // 在接收入口判定丢帧和失控。异常帧立即离线，不发布其通道值。
             sbus_last_rx_tick = HAL_GetTick();
-            sbus_frame_ok =((inBuffer[23] & ((1U << 2) | (1U << 3))) == 0U);
-            // 双档 SWC 高档急停，原始中点 992 对应通道值 1500。
-            if (sbus_frame_ok && swc_raw(inBuffer) > 992U && !emergency_stop_latched)
+            const uint8_t flags = inBuffer[23];
+            failsafe_status = (flags & (1U << 2)) ? SBUS_SIGNAL_LOST :
+                              (flags & (1U << 3)) ? SBUS_SIGNAL_FAILSAFE : SBUS_SIGNAL_OK;
+            sbus_frame_ok = (failsafe_status == SBUS_SIGNAL_OK);
+            if (!sbus_frame_ok)
+            {
+                sbus_new_cmd = 0U;
+                return;
+            }
+
+            memcpy(sbus_data, inBuffer, SBUS_RECV_MAX);
+            sbus_new_cmd = 1U;
+            // CH7 高于原始中点立即锁存急停，不等待主循环。
+            if (swc_raw(inBuffer) > SBUS_MID && !emergency_stop_latched)
             {
                 emergency_stop_latched = 1U;
                 // 此时主循环还未解析触发急停的这一帧。
@@ -149,36 +135,37 @@ void HAL_UART_ErrorCallback(UART_HandleTypeDef *huart)
         (void)HAL_UART_Receive_IT(huart, &RxTemp_2, 1U);
 }
 
-// SBUS receives and processes data handle  SBUS接收处理数据句柄
-//放到单独的一个线程里去处理接受一个帧的数据
 uint8_t SBUS_Handle(void)
 {
-    if (sbus_new_cmd)
+    if (!sbus_new_cmd)
+        return 0U;
+
+    uint8_t frame[SBUS_RECV_MAX];
+    int16_t channels[18] = {0};
+    // 取帧与清标志同时完成，避免 UART5 在复制中途覆盖帧或丢掉下一帧通知。
+    const uint32_t mask = __get_PRIMASK();
+    __disable_irq();
+    if (!sbus_new_cmd)
     {
-        //解析通道数据
-        int res = SBUS_Parse_Data();
-        sbus_new_cmd = 0;
-        if (res) return 0U;
-        #if SBUS_ALL_CHANNELS
-        printf("%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d\r\n",
-               g_sbus_channels[0], g_sbus_channels[1], g_sbus_channels[2],
-			   g_sbus_channels[3], g_sbus_channels[4], g_sbus_channels[5],
-			   g_sbus_channels[6], g_sbus_channels[7], g_sbus_channels[8],
-			   g_sbus_channels[9], g_sbus_channels[10], g_sbus_channels[11],
-			   g_sbus_channels[12], g_sbus_channels[13], g_sbus_channels[14],
-			   g_sbus_channels[15]);
-        #else
-        //这个是后面的函数，把他传给控制电机的函数，控制电机的函数里也有imu的
-        // printf("%d,%d,%d,%d,%d,%d,%d,%d,%d,%d\r\n",
-        //        g_sbus_channels[0], g_sbus_channels[1], g_sbus_channels[2],
-		// 	   g_sbus_channels[3], g_sbus_channels[4],g_sbus_channels[5],
-		// 	   g_sbus_channels[6], g_sbus_channels[7],g_sbus_channels[8],
-		// 	   g_sbus_channels[9]);
-        
-        #endif
-        return 1U;
+        __set_PRIMASK(mask);
+        return 0U;
     }
-    return 0U;
+    memcpy(frame, sbus_data, sizeof(frame));
+    sbus_new_cmd = 0U;
+    __set_PRIMASK(mask);
+
+    SBUS_Parse_Data(frame, channels);
+
+    // 只在整组提交时短暂屏蔽中断，TIM3 和故障快照均读取同一帧的原始值。
+    __disable_irq();
+    memcpy(g_sbus_channels, channels, sizeof(channels));
+    __set_PRIMASK(mask);
+
+#if SBUS_ALL_CHANNELS
+    for (uint8_t i = 0; i < 16; ++i)
+        printf("%d%c", channels[i], i == 15 ? '\n' : ',');
+#endif
+    return 1U;
 }
 
 uint8_t SBUS_IsOnline(void)

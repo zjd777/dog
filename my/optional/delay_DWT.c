@@ -42,7 +42,7 @@ void Delay_us(uint32_t us)
 {
     DWT_Init();
 
-    uint64_t ticks = (uint64_t)us * GET_CPU_ClkFreq() / 1000000U;
+    uint64_t ticks = (uint64_t)us * SystemCoreClock / 1000000U;
     uint64_t elapsed = 0U;
     uint32_t last = CPU_TS_TmrRd();
 
@@ -71,11 +71,11 @@ float Generate_Time_Points(void)
         Time_Points_Param.Cycle_Times++;
 
     Time_Points_Param.DWT_tick = now;
-    Time_Points_Param.Individual_Cycle_time = (float)now / GET_CPU_ClkFreq();
+    Time_Points_Param.Individual_Cycle_time = (float)now / SystemCoreClock;
     /* 先用 double 换算，避免累计周期数提前转为 float 丢失精度。 */
     Time_Points_Param.Now_Tick = (float)(
         ((double)Time_Points_Param.Cycle_Times * 4294967296.0 + now) /
-        GET_CPU_ClkFreq());
+        SystemCoreClock);
     return Time_Points_Param.Now_Tick;
 }
 

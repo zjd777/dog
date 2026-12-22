@@ -35,7 +35,7 @@ void SBUS_TO_RC_Handle(UART_HandleTypeDef *Header, uint8_t *Buffer){
 }
 
 /**
- * @brief 启动遥控接收，等待 SWA 处于正常行走中挡（1500），SWB、SWC 均为 1000。
+ * @brief 启动遥控接收，等待 SWA 处于中挡（992），SWB、SWC 均为低挡（192）。
  * @return 串口接收启动失败时返回 false，档位就绪后返回 true。
  */
 // void remote_control_init(){
@@ -48,8 +48,8 @@ bool remote_control_init()
 
     // 主控制循环尚未运行，等待期间在这里解码 SBUS 帧。遥控在控制前必须拨到对应的挡位
     while (!SBUS_Handle() || !SBUS_IsOnline() ||
-           emergency_stop_latched || g_sbus_channels[4] != 1500 ||
-           g_sbus_channels[5] != 1000 || g_sbus_channels[6] != 1000)
+           emergency_stop_latched || g_sbus_channels[4] != SBUS_MID ||
+           g_sbus_channels[5] != SBUS_LOW || g_sbus_channels[6] != SBUS_LOW)
     {
     }
 

@@ -303,6 +303,7 @@ Pos_motor luanch_param = {
 
 bool Jump_s_pos(uint8_t legid, JumpParam *Jump_Param, action_param *Action_Param, Euler *Euler_Angle, float t)
 {
+    const float REG_TO_RADIN = 0.0174533f; // 旧跳跃轨迹的角度转弧度系数
     bool Jump_State = false;
     if (legid <= 3 && legid >= 0) // 严防数组越界
     {

@@ -22,10 +22,10 @@ extern "C"
 
 // 两个测试开关均为 0 时使用正式四足状态机。
 #ifndef SINGLE_LEG_REMOTE_TEST
-#define SINGLE_LEG_REMOTE_TEST 1 // 仅初始化 single_leg_id 对应的两台电机。
+#define SINGLE_LEG_REMOTE_TEST 0 // 仅初始化 single_leg_id 对应的两台电机。
 #endif
 #ifndef FOUR_LEG_REMOTE_TEST
-#define FOUR_LEG_REMOTE_TEST 0 // 八电机悬空对角步态测试，跳过起立。
+#define FOUR_LEG_REMOTE_TEST 0 // 置 1 时仅测试八电机悬空对角步态，跳过起立。
 #endif
 #if SINGLE_LEG_REMOTE_TEST && FOUR_LEG_REMOTE_TEST
 #error "Select only one remote test mode"

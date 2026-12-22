@@ -69,7 +69,7 @@ struct Rejected_Feedback {
 };
 
 // 四腿遥控测试的当前阶段，急停时也能保存。
-enum Phase { Disabled, Hold, FirstCycle, Walking };
+enum Phase { Disabled, Hold, FirstCycle, Walking, Returning };
 static Phase phase = Disabled;
 
 // 首次故障现场，仅供调试器读取。复位清除，valid 为 true 后再查看。
@@ -82,7 +82,7 @@ struct Fault_Debug {
     uint16_t swc_raw; // 仅急停时保存触发帧的原始值
     Rejected_Feedback rejected; // 仅反馈可信度故障有效
     float raw_torque; // 仅 Fault_NonFiniteTorque 有效，保留限幅前的 NaN 或 ±Inf（N·m）
-    int16_t channels[7]; // 主循环最近解析的 CH1～CH7
+    int16_t channels[7]; // 主循环最近发布的 CH1～CH7 原始值
     Single_Leg_Stage single_stage;
     Phase four_stage;
     DOG_State dog_state; // 三个阶段字段只看当前编译模式对应的一项
@@ -481,11 +481,14 @@ void motor_task()
 Single_Leg_Stage single_leg_stage = Single_Leg_Return;
 Single_Leg_Debug single_leg_debug = {};
 
-// 单腿步长 4 cm、回程 1.5 s；四腿保留 8 cm、2 s。
-static constexpr float test_step_length = SINGLE_LEG_REMOTE_TEST ? 0.040f : 0.080f;
-static constexpr float test_step_height = 0.050f;
-static constexpr uint32_t test_stance_ms = SINGLE_LEG_REMOTE_TEST ? 1500U : 2000U;
-static constexpr uint32_t test_swing_ms = 1500U;
+// 悬空遥控测试，X、Z 刚度相同，单位 N/m。
+static constexpr float test_kp = SINGLE_LEG_REMOTE_TEST ? 900.0f : 1200.0f;
+// 单腿步长 4 cm，四腿步长 3 cm（相对解锁位置前后各 1.5 cm）。
+static constexpr float test_step_length = SINGLE_LEG_REMOTE_TEST ? 0.040f : 0.030f;
+static constexpr float test_step_height = SINGLE_LEG_REMOTE_TEST ? 0.050f : 0.030f; // 抬脚高度，单位 m
+static constexpr uint32_t test_stance_ms = SINGLE_LEG_REMOTE_TEST ? 1500U : 600U; // 单腿回程或四腿半周期，单位 ms
+static constexpr uint32_t test_swing_ms = SINGLE_LEG_REMOTE_TEST ? 1500U : 400U; // 摆动时长，单位 ms
+static constexpr uint32_t four_leg_return_ms = 1500U; // 四腿悬空收步时间，单位 ms
 
 static bool motor_feedback_ready(uint8_t id)
 {
@@ -541,17 +544,17 @@ static foot test_step(uint8_t id, Point start, uint32_t phase_elapsed_ms, bool s
 
 static bool test_stick_moved()
 {
-    const float stick_x = g_sbus_channels[0] - 1500.0f;
-    const float stick_z = g_sbus_channels[1] - 1500.0f;
-    return stick_x * stick_x + stick_z * stick_z >= 200.0f * 200.0f;
+    const float stick_x = g_sbus_channels[0] - SBUS_MID;
+    const float stick_z = g_sbus_channels[1] - SBUS_MID;
+    return stick_x * stick_x + stick_z * stick_z >= SBUS_STICK_THRESHOLD * SBUS_STICK_THRESHOLD;
 }
 
 static void apply_test_torque(LEG *test_leg, const foot &target)
 {
     // 摆动、回程和保持共用足端 PD，悬空测试不加前馈或额外关节力矩。
     PD gains = {};
-    gains.Kp_x = gains.Kp_z = SUSPENDED_KP;
-    gains.Kd_x = gains.Kd_z = SUSPENDED_KD;
+    gains.Kp_x = gains.Kp_z = test_kp;
+    gains.Kd_x = gains.Kd_z = suspended_kd_z;
     test_leg->Foot_Target = target;
     Apply_Foot_Target_Force(test_leg, &gains, 0.0f);
 }
@@ -561,7 +564,7 @@ static void record_test_remote_fault(bool online, int16_t swb)
 {
     if (!online)
         capture_fault(Fault_RemoteOffline, UINT8_MAX, 0U);
-    else if (swb != 1000 && swb != 2000)
+    else if (swb != SBUS_LOW && swb != SBUS_HIGH)
         capture_fault(Fault_InvalidSWB, UINT8_MAX, 0U);
 }
 
@@ -605,14 +608,14 @@ void single_leg_remote_test(void)
     if (feedback_ready && single_leg_stage != Single_Leg_Disabled && single_leg_stage != Single_Leg_Return)
         record_test_remote_fault(ready, swb);
     // 低挡同步实测关节角和足端位置，便于解锁前检查姿态，不锁存摆腿过程中的越界。
-    if (feedback_ready && swb == 1000)
+    if (feedback_ready && swb == SBUS_LOW)
         Get_Now_Pos_Spd(single_leg_id);
 
     // SWB 低挡允许手动摆腿，从解锁首拍起检查实测关节角。
-    if (!ready || swb != 2000 || !switch_released ||
+    if (!ready || swb != SBUS_HIGH || !switch_released ||
         !joint_limits_ok(single_leg_id, single_leg_id + 1U))
     {
-        switch_released = ready && swb == 1000;
+        switch_released = ready && swb == SBUS_LOW;
         test_leg->Motor_Torque = {};
         motor[single_leg_hip_id].target.T = 0.0f;
         motor[single_leg_knee_id].target.T = 0.0f;
@@ -687,18 +690,18 @@ void single_leg_remote_test(void)
 }
 
 // 每条腿以手动摆放的位置为中心，第一半步从中心出发，后续在前后半步之间往复。
-static void four_leg_test_step(uint8_t i, Point center, Point held, uint32_t elapsed_ms, bool first_step)
+static void four_leg_test_step(uint8_t i, Point center, uint32_t elapsed_ms, bool first_step)
 {
     const uint32_t phase_ms = elapsed_ms % test_stance_ms;
     const bool first_pair = i == Leg_Front_Right || i == Leg_Rear_Left;
     const bool swing = first_pair == (elapsed_ms < test_stance_ms);
     const float half = test_step_length * 0.5f;
     const float end_x = center.x + (swing ? half : -half);
-    const float start_x = first_step ? held.x : center.x + (swing ? -half : half);
+    const float start_x = first_step ? center.x : center.x + (swing ? -half : half);
     const float length = swing ? end_x - start_x : start_x - end_x;
     center.x = swing ? start_x : end_x;
 
-    // 1.5 s 摆动居中放入 2 s 支撑窗口，首尾各保持 250 ms。
+    // 700 ms 摆动居中放入 1 s 支撑窗口，首尾各保持 150 ms。
     uint32_t t = phase_ms;
     const uint32_t wait_ms = (test_stance_ms - test_swing_ms) / 2U;
     if (swing)
@@ -717,7 +720,7 @@ void four_leg_remote_test(void)
     static bool switch_released = false;
     static uint32_t start_tick;
     static Point center[4]; // 解锁时记录，收步后保留，防止再次起步时中心漂移。
-    static Point held[4];   // 停止时的实测足端，作为再起步的起点。
+    static float return_x[4]; // 周期末的足端目标 X（m），避免跟踪误差引起收步目标跳变。
 
     const bool feedback_ready = motor_active_feedback_ready();
     const bool ready = feedback_ready && SBUS_IsOnline();
@@ -725,9 +728,9 @@ void four_leg_remote_test(void)
     if (feedback_ready && phase != Disabled)
         record_test_remote_fault(ready, swb);
     // 任意一腿越界或反馈失效，八台电机同时撤销目标力矩。
-    if (!ready || swb != 2000 || !switch_released || !joint_limits_ok(0, 4))
+    if (!ready || swb != SBUS_HIGH || !switch_released || !joint_limits_ok(0, 4))
     {
-        switch_released = ready && swb == 1000;
+        switch_released = ready && swb == SBUS_LOW;
         phase = Disabled;
         for (auto &l : leg)
             l.Motor_Torque = {};
@@ -744,7 +747,7 @@ void four_leg_remote_test(void)
         control_output_commit(true);
         start_tick = now;
         for (uint8_t i = 0; i < 4; ++i)
-            center[i] = held[i] = leg[i].Foot.p;
+            center[i] = leg[i].Foot.p;
         phase = Hold;
     }
     if (phase == Hold && outside)
@@ -752,25 +755,41 @@ void four_leg_remote_test(void)
         start_tick = now;
         phase = FirstCycle;
     }
-    // 回中只在完整周期结束时收步，锁定各腿当拍的实测足端位置。
-    if (phase != Hold && now - start_tick >= 2U * test_stance_ms)
+    // 回中后走完当前周期再收步。收步期间推杆不打断轨迹。
+    if ((phase == FirstCycle || phase == Walking) && now - start_tick >= 2U * test_stance_ms)
     {
-        start_tick += 2U * test_stance_ms;
-        phase = outside ? Walking : Hold;
-        if (phase == Hold)
+        if (outside)
         {
+            start_tick += 2U * test_stance_ms;
+            phase = Walking;
+        }
+        else
+        {
+            phase = Returning;
             start_tick = now;
             for (uint8_t i = 0; i < 4; ++i)
-                held[i] = leg[i].Foot.p;
+                return_x[i] = leg[i].Foot_Target.p.x;
         }
     }
     const uint32_t elapsed = now - start_tick;
+    if (phase == Returning && elapsed >= four_leg_return_ms)
+        phase = Hold;
     for (uint8_t i = 0; i < 4; ++i)
     {
-        if (phase != Hold)
-            four_leg_test_step(i, center[i], held[i], elapsed, phase == FirstCycle && elapsed < test_stance_ms);
+        if (phase == Returning)
+        {
+            // 复用摆腿贝塞尔曲线，抬高量为零，沿解锁高度水平收回，首尾速度为零。
+            const Point end = center[i];
+            foot target = {};
+            target.p = bezier_trajectory(i, return_x[i], end.z, end.x, end.z,
+                                         0.0f, 0.0f, end.z, four_leg_return_ms * 0.001f,
+                                         elapsed * 0.001f, &target.v);
+            apply_test_torque(&leg[i], target);
+        }
+        else if (phase == Hold)
+            apply_test_torque(&leg[i], {center[i], {}});
         else
-            apply_test_torque(&leg[i], {held[i], {}});
+            four_leg_test_step(i, center[i], elapsed, phase == FirstCycle && elapsed < test_stance_ms);
     }
     control_output_commit(true); // 四腿全部完成后才续期
 }

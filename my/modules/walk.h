@@ -31,6 +31,8 @@ typedef enum
     Later = 1,
     Stop = 2,
     WalkCenterPending = 3,  // 摇杆已回中，等待持续时间达到停止条件。
+    WalkCenterRequested,    // 已确认回中，等当前整周期结束。
+    WalkCentering,          // 最后半步，四脚回到各自髋轴正下方。
 } walk_state;
 
 typedef enum

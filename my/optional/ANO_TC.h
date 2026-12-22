@@ -18,10 +18,7 @@
 
 #include "stdint.h"
 #include "usart.h"
-#define BIT16		short
-#define  LAN16            10	
-#define BIT32		float
-#define  LAN32           11	
+#define LAN32 11 // 上位机每帧发送的浮点数个数
 
 #define BYTE0(dwTemp)       ( *( (char *)(&dwTemp)	) )
 #define BYTE1(dwTemp)       ( *( (char *)(&dwTemp) + 1) )

@@ -25,7 +25,7 @@
 bool control_system_init_bl;
 static bool imu_enabled;
 
-// CH5 为 SWA，CH6 为 SWB，CH2 为前后摇杆。
+// CH5/SWA 高挡下蹲、中挡直立、低挡预留。CH6 为 SWB，CH2 为前后摇杆。
 enum RemoteInput : uint8_t
 {
     RemoteHold = 1U << 0,
@@ -34,7 +34,6 @@ enum RemoteInput : uint8_t
     RemoteLowPosture = 1U << 3,
     RemoteForward = 1U << 4,
     RemoteBackward = 1U << 5,
-    RemoteUpslope = 1U << 6, // 上坡仅预留输入，不参与解锁和起步。
 };
 
 static volatile uint8_t remote_input;
@@ -75,23 +74,21 @@ static uint8_t read_remote_input()
 
     const int16_t swa = g_sbus_channels[4];
     const int16_t swb = g_sbus_channels[5];
-    const int16_t stick = g_sbus_channels[1] - 1500;
+    const int16_t stick = g_sbus_channels[1] - SBUS_MID;
     uint8_t input = 0U;
-    if (swb == 1000)
+    if (swb == SBUS_LOW)
         input |= RemoteHold;
-    else if (swb == 2000)
+    else if (swb == SBUS_HIGH)
         input |= RemoteAllowWalk;
 
-    if (swa == 1000)
+    if (swa == SBUS_HIGH)
         input |= RemoteLowPosture;
-    else if (swa == 1500)
+    else if (swa == SBUS_MID)
         input |= RemoteNormalPosture;
-    else if (swa == 2000)
-        input |= RemoteUpslope;
 
-    if (stick >= 200)
+    if (stick >= SBUS_STICK_THRESHOLD)
         input |= RemoteForward;
-    else if (stick <= -200)
+    else if (stick <= -SBUS_STICK_THRESHOLD)
         input |= RemoteBackward;
     return input;
 }
@@ -164,12 +161,19 @@ static void update_remote_state()
         }
         break;
     case Walk:
+        // 已开始收脚时走完这半步。急停和反馈异常仍由前面的保护处理。
+        if (gait_param.Walk_State == Stop || gait_param.Walk_State == WalkCentering)
+            break;
         if (hold || !posture_selected || change_posture ||
-            (!stick_moved && now - last_stick_tick >= 150U) ||
             (stick_moved && direction != gait_param.Dire))
             Request_Walk_Stop();
-        else if (gait_param.Walk_State != Stop)
-            gait_param.Walk_State = stick_moved ? Later : WalkCenterPending;
+        else if (gait_param.Walk_State != WalkCenterRequested)
+        {
+            if (stick_moved)
+                gait_param.Walk_State = Later;
+            else
+                gait_param.Walk_State = now - last_stick_tick >= 150U ? WalkCenterRequested : WalkCenterPending;
+        }
         break;
     default:
         break;

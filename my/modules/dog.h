@@ -18,19 +18,16 @@
 #include "stdint.h"
 #include "motor_task.h"
 #include "fsm.h"
-#define RADIN_TO_REG 57.296f
-#define REG_TO_RADIN 0.0174533f
-// 角度制转换为弧度制系数
-#define CHANGE_TO_RADIAN (0.01745329251994f)
-#define PI 3.14159265f
+
+#define CHANGE_TO_RADIAN  0.01745329251994f // 角度转弧度
 
 // 逆解和四足反馈保护共用的软件范围（rad），膝角相对大腿，端点允许取到。
 // 髋角以大腿竖直向下为 0°，向机尾最多 100°，向机头最多 10°。
-#define HIP_MIN_RAD  (-100.0f * CHANGE_TO_RADIAN)
-#define HIP_MAX_RAD  (10.0f * CHANGE_TO_RADIAN)
+static const float HIP_MIN_RAD = -100.0f * CHANGE_TO_RADIAN;
+static const float HIP_MAX_RAD = 10.0f * CHANGE_TO_RADIAN;
 // 伸直为 0，膝向机尾折叠取正；170° 沿用原折叠幅度，机械极限待复核。
-#define KNEE_MIN_RAD (0.0f)
-#define KNEE_MAX_RAD (170.0f * CHANGE_TO_RADIAN)
+static const float KNEE_MIN_RAD = 0.0f;
+static const float KNEE_MAX_RAD = 170.0f * CHANGE_TO_RADIAN;
 
 // 以机器狗自身朝前为准。腿号同时决定髋、膝电机 ID（2 * 腿号及其后一号）。
 typedef enum

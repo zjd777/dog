@@ -4,10 +4,6 @@
 #include <stdint.h>
 #include "stm32h7xx.h"
 
-/* 系统时钟配置完成后使用；计时期间保持内核频率不变。 */
-#define GET_CPU_ClkFreq() (SystemCoreClock)
-#define Delay_ms(ms) Delay_us((uint32_t)((ms) * 1000U))
-
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -23,7 +19,7 @@ typedef struct Time
 
 extern Time_Param Time_Points_Param;
 
-/* 首次调用启动计数器，后续调用保留计时状态。 */
+/* 系统时钟配置完成后使用；首次调用启动计数器，后续调用保留计时状态。 */
 void DWT_Init(void);
 uint32_t CPU_TS_TmrRd(void);
 void Delay_us(uint32_t us);

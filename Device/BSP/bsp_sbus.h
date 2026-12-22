@@ -18,7 +18,15 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
-// CH1～CH10为换算后的控制值，中值1500。
+// 本机 SBUS 原始通道值（11 位），来源为接收机实测及故障快照。
+// CH5/SWA 中挡上电；CH6/SWB 低挡上电、高挡解锁；CH7/SWC 低挡正常、高于中点急停。
+#define SBUS_LOW  192
+#define SBUS_MID  992
+#define SBUS_HIGH 1792
+// 原控制量每 5 格对应原始值 8 格，原摇杆启动偏移 200 对应 320。
+#define SBUS_STICK_THRESHOLD 320
+
+// 下标从 0 开始，默认发布 CH1～CH10；故障快照也保存原始值。
 extern int16_t g_sbus_channels[18];
 // SWC 急停由 UART5 锁存，拨回正常档不会解除，须复位主控。
 extern volatile uint8_t emergency_stop_latched;
