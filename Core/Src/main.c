@@ -98,8 +98,8 @@ int main(void)
   MX_USART2_UART_Init();
   MX_USART3_UART_Init();
   MX_TIM8_Init();
-  MX_USART1_UART_Init();
   MX_TIM3_Init();
+  MX_TIM12_Init();
   /* USER CODE BEGIN 2 */
   // 四足模式上电先保持机身静止，完成 BMI088 零偏校准后再初始化八台电机。
   // 采集参考前，四条腿须摆在机械标记位置。

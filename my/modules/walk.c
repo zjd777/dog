@@ -30,19 +30,23 @@
 #define step_height_m 0.015f // 正常抬脚高度
 #define low_step_length_m 0.040f
 #define low_step_height_m 0.005f
-#define transfer_s 0.10f // 每半周期首尾各留 0.1 s 转移承重
+static const float transfer_s = LOAD_POSTURE_ACTIVE ? 0.20f : 0.10f; // 每半周期首尾各一次
 
 // 力控转向：摇杆指定机头朝向，IMU 测出还差多少度，再调整左右腿的步长。
 #define yaw_kp_m_per_deg  0.001f // 航向每差 1°，一侧步长加 1 mm，另一侧减 1 mm
 #define yaw_limit_m  0.005f      // 单侧最多调 5 mm，左右步长最多相差 10 mm
 static const float stick_deadband_deg = 3.0f; // 摇杆偏角在 ±3° 内，目标为起步朝向
 
-// 悬空行走的摆动、支撑和端点保持共用，X 阻尼单位 N·s/m。
+// 摆动时 Bezier 将前馈倍率置零，支撑和四脚过渡由 gait 分配。
+#if LOAD_POSTURE_ACTIVE
+static const PD walk_pd = load_pd;
+#else
 static const PD walk_pd = {
     .Kp_x = suspended_kp, .Kd_x = 8.0f,
     .Kp_z = suspended_kp, .Kd_z = suspended_kd_z,
     .Feedforward_z = 0.0f,
 };
+#endif
 
 GaitParam gait_param = {
     .Leg_State = {Swing, Stance, Swing, Stance}, // 腿的状态
@@ -55,7 +59,7 @@ GaitParam gait_param = {
     .std_step_length = step_length_m,
 
     .swing_percent = 0.99f, // 仅位控使用，力控按四脚过渡时间计算摆动时长。
-    .term = 1.2f,          // 完整步态周期（s），两组对角腿每半周期换相。
+    .term = LOAD_POSTURE_ACTIVE ? 1.6f : 1.2f, // 单次摆动均为 0.4 s
     .t = 0,                // 当前时间
     .last_t = 0,           // 暂存上次的时间,用于支撑摆动腿切换
     //摆动参数
@@ -222,7 +226,7 @@ static void hold_walk_foot(GaitParam *params, uint8_t id, Point target, float fe
 
 //步态函数，原并联的支撑相，摆动相，贝塞尔曲线
 static void gait(uint8_t legid, GaitParam *gait_param, const Point start, bool swing_pair,
-                 float phase_time, float half_cycle, float load_scale)
+                 float phase_time, float half_cycle)
 {
     // 步长是前后两个端点的间距。前进步长 63 mm 时，摆动终点为 +31.5 mm，支撑终点为 -31.5 mm。
     const float half_step = gait_param->step_length[legid] * 0.5f;
@@ -236,10 +240,12 @@ static void gait(uint8_t legid, GaitParam *gait_param, const Point start, bool s
     {
         // 四脚静止时，前馈从四脚均分过渡到对角两脚分担，落脚后反向过渡。
         const bool before_lift = phase_time < transfer_s;
-        const float transfer = (before_lift ? phase_time : half_cycle - phase_time) / transfer_s;
-        const float share = 0.5f * (swing_pair ? 1.0f - transfer : 1.0f + transfer);
+        const float u = (before_lift ? phase_time : half_cycle - phase_time) / transfer_s;
+        // 三次曲线两端斜率为零。抬脚前一组从 1 降至 0，另一组从 1 升至 2，落脚时反向。
+        const float transfer = u * u * (3.0f - 2.0f * u);
+        const float share = swing_pair ? 1.0f - transfer : 1.0f + transfer;
         const Point end = {swing_pair ? half_step : -half_step, 0.0f, ground_z};
-        hold_walk_foot(gait_param, legid, before_lift ? start : end, share * load_scale);
+        hold_walk_foot(gait_param, legid, before_lift ? start : end, share);
         return;
     }
 
@@ -254,7 +260,7 @@ static void gait(uint8_t legid, GaitParam *gait_param, const Point start, bool s
     else
     {
         Bezier_Stance(legid, start.x, start.z, -half_step, ground_z,
-                      gait_param->step_height_down, 0, ground_z, duration, motion_time, stance, load_scale);
+                      gait_param->step_height_down, 0, ground_z, duration, motion_time, stance, 2.0f);
     }
 }
 
@@ -320,16 +326,16 @@ void Walk_Away(GaitParam *gait_param, action_param *Action_Param, Euler *Euler_A
         Action_Param->Launch_Flag = Finish;
     if (waiting || Action_Param->Launch_Flag == Finish)
     {
-        const float remaining = Is_Low_Posture() ? 0.0f : fmaxf(0.0f, 1.0f - gait_param->t / transfer_s);
+        // 周期末已恢复四脚均分，等待回中确认和停止时继续承重。
         for (uint8_t i = 0; i < 4; ++i)
-            hold_walk_foot(gait_param, i, leg[i].Foot_Target.p, 0.5f * remaining);
+            hold_walk_foot(gait_param, i, leg[i].Foot_Target.p, 1.0f);
         if (waiting)
         {
-            // 保留周期末相位直到回中确认。若重新推杆，最多从抬脚起点恢复。
-            tick_start += fmaxf(0.0f, gait_param->t - transfer_s);
+            // 承重时冻结计时，重新推杆也要走完整的承重转移。
+            tick_start += LOAD_POSTURE_ACTIVE ? gait_param->t : fmaxf(0.0f, gait_param->t - transfer_s);
             gait_param->t = gait_param->last_t;
         }
-        else if (remaining == 0.0f)
+        else if (Is_Low_Posture() || gait_param->t >= transfer_s)
         {
             ChangeDogState(Keep);
             SetDogChangeAble(ENABLE);
@@ -353,7 +359,7 @@ void Walk_Away(GaitParam *gait_param, action_param *Action_Param, Euler *Euler_A
     }
     const bool first_pair_swings = gait_param->t < half_cycle;
     const bool last_first_pair_swung = gait_param->last_t < half_cycle;
-    // ③ 起步或两组对角腿交换摆动时才更新步长。周期 1.2 s 时每 0.6 s 更新一次。
+    // ③ 起步或两组对角腿交换摆动时才更新步长，承重每 0.8 s 更新一次。
     if (gait_param->Walk_State == First || first_pair_swings != last_first_pair_swung)
     {
         if (gait_param->Walk_State == First)
@@ -365,16 +371,21 @@ void Walk_Away(GaitParam *gait_param, action_param *Action_Param, Euler *Euler_A
         const float correction = gait_param->Walk_State == Later ? walk_yaw_correction(Euler_Angle) : 0.0f;
         for (uint8_t i = 0; i < 4; ++i)
         {
+            // 承重换相时沿用上一拍目标，保留支撑所需的位置误差。
+            if (LOAD_POSTURE_ACTIVE || centering)
+                Action_Param->Init_Pos[i] = leg[i].Foot_Target.p;
+            else
+            {
+                Get_Now_Pos_Spd(i);
+                Action_Param->Init_Pos[i] = leg[i].Foot.p;
+            }
             if (centering)
             {
                 // 沿用周期末目标。0、2 腿从行进方向后侧抬回，1、3 腿支撑回中。
                 // gait 用正负半步长作终点，收步时两组的终点均为 X=0。
-                Action_Param->Init_Pos[i] = leg[i].Foot_Target.p;
                 gait_param->step_length[i] = 0.0f;
                 continue;
             }
-            Get_Now_Pos_Spd(i);
-            Action_Param->Init_Pos[i] = leg[i].Foot.p;
             // 右腿（0、1）加修正量，左腿（2、3）减修正量。
             // 例：前进 60 mm，修正 +3 mm，右腿 63 mm、左腿 57 mm，机头向左转。
             // 倒退时同样加减：右腿 -57 mm、左腿 -63 mm，右腿少退，机头仍向左转。
@@ -384,13 +395,11 @@ void Walk_Away(GaitParam *gait_param, action_param *Action_Param, Euler *Euler_A
     }
 
     const float phase_time = first_pair_swings ? gait_param->t : gait_param->t - half_cycle;
-    // t 从进入 Walk 开始累计，仅起步的首个过渡需要从零加载。
-    const float load_scale = Is_Low_Posture() ? 0.0f : fminf(t / transfer_s, 1.0f);
     for (uint8_t i = 0; i < 4; ++i)
     {
         const bool first_pair = i == Leg_Front_Right || i == Leg_Rear_Left;
         gait(i, gait_param, Action_Param->Init_Pos[i], first_pair == first_pair_swings,
-             phase_time, half_cycle, load_scale);
+             phase_time, half_cycle);
     }
 }
 // 外部函数修改Walk参数的接口

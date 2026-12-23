@@ -788,13 +788,21 @@ void Cycloid(uint8_t legid, float start_x, float start_z, float end_x, float max
  */
 void Compute_Foot_Target_Torque(LEG *leg, const PD *gains, float feedforward_scale)
 {
+    float support_z = gains->Feedforward_z;
+#if LOAD_POSTURE_ACTIVE && STAND_FEEDFORWARD_ENABLE
+    // 默认使用前腿前馈，后腿单独取值，再统一乘阶段倍率。
+    const uint8_t id = leg->const_param.id;
+    if (id == Leg_Rear_Right || id == Leg_Rear_Left) {
+        support_z = rear_support_z;
+    }
+#endif
     leg->VMC_Output_Force = (Point){
         gains->Kp_x * (leg->Foot_Target.p.x - leg->Foot.p.x) +
         gains->Kd_x * (leg->Foot_Target.v.x - leg->Foot.v.x),
         0.0f,
         gains->Kp_z * (leg->Foot_Target.p.z - leg->Foot.p.z) +
         gains->Kd_z * (leg->Foot_Target.v.z - leg->Foot.v.z) +
-        gains->Feedforward_z * feedforward_scale
+        support_z * feedforward_scale
     };
     VMC_Jacobi_Matrix(leg, &leg->const_param, &leg->VMC_Output_Force, &leg->Motor_Torque);
 }
@@ -971,10 +979,23 @@ Point bezier_trajectory(uint8_t legid, float start_x, float start_z, float end_x
                           3.0f * (1.0f - Std_Time) * Std_Time * Std_Time * End_Bezier.x +
                           Std_Time * Std_Time * Std_Time * End_Bezier.x;
 
-    Target_Pos_Bezier.z = (1 - Std_Time) * (1.0f - Std_Time) * (1.0f - Std_Time) * Start_Bezier.z +
+    // 承重摆动：基线用三次插值，叠加 16u²(1-u)²。两端速度为零，中点达到指定步高。
+    const bool loaded_swing = LOAD_POSTURE_ACTIVE && max_z < 0.0f;
+    if (loaded_swing)
+    {
+        const float u = Std_Time;
+        const float progress = u * u * (3.0f - 2.0f * u);
+        const float arc = 4.0f * u * (1.0f - u);
+        Target_Pos_Bezier.z = Start_Bezier.z + progress * (End_Bezier.z - Start_Bezier.z)
+                             + max_z * arc * arc;
+    }
+    else
+    {
+        Target_Pos_Bezier.z = (1 - Std_Time) * (1.0f - Std_Time) * (1.0f - Std_Time) * Start_Bezier.z +
                           3.0f * (1.0f - Std_Time) * (1 - Std_Time) * Std_Time * control_z +
                           3.0f * (1.0f - Std_Time) * Std_Time * Std_Time * control_z +
                           Std_Time * Std_Time * Std_Time * End_Bezier.z;
+    }
 
     // 贝塞尔曲线坐标系转化到腿坐标系
     Bezier_Trans_Inv(legid, &Target_Pos_leg, &Target_Pos_Bezier, Delta_x, Delta_z);
@@ -987,8 +1008,15 @@ Point bezier_trajectory(uint8_t legid, float start_x, float start_z, float end_x
             const float u = Std_Time;
             const float remaining = 1.0f - u;
             local_velocity.x = 6.0f * u * remaining * (End_Bezier.x - Start_Bezier.x) / T;
-            local_velocity.z = 3.0f * (remaining * remaining * (control_z - Start_Bezier.z) +
-                                       u * u * (End_Bezier.z - control_z)) / T;
+            if (loaded_swing)
+            {
+                // 对上面的 Z 轨迹求时间导数，供阻尼项使用，单位 m/s。
+                const float dz = End_Bezier.z - Start_Bezier.z;
+                local_velocity.z = u * remaining * (6.0f * dz + 32.0f * max_z * (1.0f - 2.0f * u)) / T;
+            }
+            else
+                local_velocity.z = 3.0f * (remaining * remaining * (control_z - Start_Bezier.z) +
+                                           u * u * (End_Bezier.z - control_z)) / T;
         }
         Bezier_Trans_Inv(legid, velocity, &local_velocity, 0.0f, 0.0f);
     }
@@ -1090,5 +1118,6 @@ void ano_tc(void)
     
     // extern Jump_VMC_Param Jump_VMC;
 
-    Usart_Send_To_Show32(&huart1, data2send);
+    // PB15 已用于蜂鸣器，当前工程未启用 USART1。
+    // Usart_Send_To_Show32(&huart1, data2send);
 }

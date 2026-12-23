@@ -24,16 +24,11 @@
 
 // ===== 四脚起立参数，开关见 action.h 的 STAND_LOAD_TEST =====
 static const float preload_time_s = 2.0f; // 仅从 Start 起立且开启前馈时预加载
-static const float preload_ratio = 0.80f; // 预加载至每腿 -17.2 N
+static const float preload_ratio = 0.80f; // 各腿预加载至自身支撑前馈的 80%
 
 // 起立、下蹲、保持共用。刚度单位 N/m，阻尼单位 N·s/m。
 #if LOAD_POSTURE_ACTIVE
-static const PD posture_pd = {
-    .Kp_x = 400.0f, .Kd_x = 12.0f,
-    .Kp_z = 600.0f, .Kd_z = 16.0f,
-    // 按整机 9.2 kg、每条活动腿 0.22 kg 估算，Z 向上为正，单位 N/腿，未实测。
-    .Feedforward_z = STAND_FEEDFORWARD_ENABLE ? -21.5f : 0.0f,
-};
+static const PD posture_pd = load_pd;
 #else
 static const PD posture_pd = {
     .Kp_x = suspended_kp, .Kd_x = 8.0f,
@@ -65,8 +60,8 @@ action_param Action_Param = {
     .Posctrl_stand = {0, 0, 0},
 
     // Squat状态参数;
-    // 低姿态髋轴到足端球心 15 cm，Z 向上为正。
-    .squat_x = {0},
+    // 下蹲时四个足端球心均在各自髋轴后方 3 cm、下方 15 cm，单位 m。
+    .squat_x = {-0.03f, -0.03f, -0.03f, -0.03f},
     .squat_z = {-0.15f, -0.15f, -0.15f, -0.15f},
     .squat_tm = 4.0f,
     .VMC_Swing_Squat = {
@@ -180,18 +175,16 @@ void Stand_Up(float t, float tm, float *h)
 }
 
 /**
- * @brief 从当前位置到上电前的初始位置
+ * @brief 从当前姿态平滑移动到下蹲目标
  * @param t：当前时间(s)
  * @param tm：动作持续时间(s)
- * @param x,z：起始
+ * @param x,z：各腿相对髋轴的目标坐标（m）
  */
 void Squat_Down(float t, float tm, float *x, float *z)
 {
     if (Action_Param.Launch_Flag == Launch)
     {
         capture_posture_start();
-        for (uint8_t i = 0; i < 4; ++i)
-            x[i] = Action_Param.Init_Pos[i].x;
     }
     else if (Get_Now_Ctrl_State() == Force_Ctrl)
     {
@@ -361,16 +354,12 @@ bool Abs_Diff_Judge(float a, float b, float Max_Diff)
 
 bool Judge_Keep_State(void)
 {
-    // 下蹲沿用进入动作时各腿的实测 X，起立才要求 X 回零。
+    // 姿态结束和起步前都按当前目标检查，收步后各腿的保持位置可能不同。
     for (uint8_t i = 0; i < 4; ++i)
     {
-        Point target = low_posture
-            ? (Point){Action_Param.squat_x[i], 0, Action_Param.squat_z[i]}
-            : (Point){0, 0, -Action_Param.stand_height[i]};
-        Point body_target = {0};
-        Coordinate_Transform(&target, &body_target, Euler_Angle.Pitch, &leg[i], i);
-        if (!Abs_Diff_Judge(leg[i].Foot.p.x, body_target.x, Action_Param.Max_Diff) ||
-            !Abs_Diff_Judge(leg[i].Foot.p.z, body_target.z, Action_Param.Max_Diff))
+        const Point target = leg[i].Foot_Target.p;
+        if (!Abs_Diff_Judge(leg[i].Foot.p.x, target.x, Action_Param.Max_Diff) ||
+            !Abs_Diff_Judge(leg[i].Foot.p.z, target.z, Action_Param.Max_Diff))
             return false;
     }
     return true;
@@ -441,10 +430,10 @@ void keep_enter()
     Set_All_Motor_Param(&Action_Param.Posctrl_keep);
     if (GetLastDogState() == Walk)
     {
-        // 回中后保持末端目标，避免跟踪误差变成新的站姿偏移。其他停止仍锁存实测位置。
+        // 承重或回中后延续末端目标，避免突然清掉位置纠偏力。
         for (uint8_t i = 0; i < 4; ++i)
         {
-            if (gait_param.Walk_State == WalkCentering)
+            if (LOAD_POSTURE_ACTIVE || gait_param.Walk_State == WalkCentering)
                 keep_after_walk[i] = leg[i].Foot_Target.p;
             else
             {
@@ -465,7 +454,7 @@ void keep_run()
     {
         Keep_All_Leg(keep_after_walk[0].x, keep_after_walk[1].x, keep_after_walk[2].x, keep_after_walk[3].x,
                      keep_after_walk[0].z, keep_after_walk[1].z, keep_after_walk[2].z, keep_after_walk[3].z,
-                     gains, 0.0f);
+                     gains, 1.0f);
         SetDogChangeAble(ENABLE);
         return;
     }

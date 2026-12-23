@@ -263,7 +263,7 @@ static void motor_rx_handler(UART_HandleTypeDef *uart, uint8_t *frame)
     motor_feedback_tick[id] = now;
 }
 
-// 出处：DOG_四足控制与安全验收方案.md 第 2 节。单台丢包不重启整路。
+// 出处：DOG_四足控制与安全验收方案.md 第 2 节。单台丢包不重启整路。ai写的
 static void service_motor_rx(UART_HandleTypeDef *uart, bool polling)
 {
     constexpr uint32_t silence_ms = 20U;

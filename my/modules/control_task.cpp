@@ -153,8 +153,9 @@ static void update_remote_state()
         // 超时保持期间摇杆不能起步，重新选择姿态并到位后恢复。
         if (posture_timed_out ? (posture_selected && posture_changed) : change_posture)
             ChangeDogState(low_requested ? Squat : Stand);
-        // 承重试验只允许姿态切换，避免进入尚未接入承重前馈的 Walk。
-        else if (!STAND_LOAD_TEST && !posture_timed_out && allow_walk && posture_selected && stick_moved)
+        // 超时禁止起步。即使之前已到位，起步前也要复查四腿当前的 X、Z 误差。
+        else if ((!STAND_LOAD_TEST || (allow_loaded_walk && STAND_FEEDFORWARD_ENABLE)) &&
+                 !posture_timed_out && allow_walk && posture_selected && stick_moved && Judge_Keep_State())
         {
             Set_Walk_Dire(direction);
             ChangeDogState(Walk);
@@ -180,10 +181,16 @@ static void update_remote_state()
     }
 }
 
-void Task1ms_Callback(){
-	
-	if(control_system_init_bl)motor_task();
+// PB15 由 TIM12_CH2 输出 4 kHz，TIM8 每毫秒倒计时，不阻塞电机控制。
+static volatile uint16_t beep_remaining_ms = 0;
 
+void Task1ms_Callback()
+{
+    if (control_system_init_bl)
+        motor_task();
+
+    if (beep_remaining_ms > 0 && --beep_remaining_ms == 0)
+        HAL_TIM_PWM_Stop(&htim12, TIM_CHANNEL_2);
 }
 
 /**
@@ -205,7 +212,7 @@ void Task25ns_Callback (){
 uint8_t control_task_init(bool enable_imu)
 {
     control_system_init_bl = 0;
-
+    //三个初始化
     if (enable_imu && !IMU_Init())
         return 0U;
 
@@ -227,6 +234,7 @@ uint8_t control_task_init(bool enable_imu)
 void control_task()
 {
     motor_uart_service();
+    //在主循环里去更新imu数据到全局变量
     if (imu_enabled)
         IMU_Update();
 
@@ -237,7 +245,7 @@ void control_task()
     if (SINGLE_LEG_REMOTE_TEST)
         single_leg_remote_test();
     else if (!FOUR_LEG_REMOTE_TEST)
-        remote_input = read_remote_input();
+        remote_input = read_remote_input();         //读取状态参数，并更新到全局变量，在tim3的定时器里去使用
 }
 
 
@@ -267,10 +275,22 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)
             return;
         }
         Euler_Update(&Euler_Angle);
+        //先判断是否更改状态
         update_remote_state();
+        const DOG_State before = GetNowDogState();
         DogFSM();
+        const DOG_State after = GetNowDogState();
+        // 进入起立时响一次（含首次预加载），起立或下蹲到位后再响一次。
+        const bool stand_started = before != Stand && after == Stand;
+        const bool posture_done = (before == Stand || before == Squat) && after == Keep && !posture_timed_out;
+        if (stand_started || posture_done)
+        {
+            // 下蹲完成后立即起立时，提示音从新动作开始重新计时。
+            if (beep_remaining_ms > 0 || HAL_TIM_PWM_Start(&htim12, TIM_CHANNEL_2) == HAL_OK)
+                beep_remaining_ms = 500;
+        }
         // 正式模式每 3 ms 完成一轮，Start 没有动作输出。
-        if (GetNowDogState() != Start)
+        if (after != Start)
             control_output_commit(true);
     }
     else if (htim->Instance == TIM7)
