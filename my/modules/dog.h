@@ -91,9 +91,6 @@ typedef struct
     float Kd_z; // z方向Kd
     float k_z;  // z方向不完全微分系数
 
-    float Feedforward_x; // 前馈x
-    float Feedforward_z; // 前馈z
-
     float err_x;         // x方向当前误差
     float last_err_x;    // x方向上一时刻误差
     float differ_x;      // x方向当前微分项大小
@@ -145,7 +142,6 @@ typedef struct
 
 typedef struct Pos_motor
 {
-    float Tfb; // 保留旧前馈参数；Set_All_Motor_Param 不使用此字段
     float kp;
     float kw;
 } Pos_motor;
@@ -200,8 +196,8 @@ void Foot_Convert_To_Motor(Param *param, foot *Foot, Kine *Joint, Kine *Motor);
 bool Leg_Initpos_Reset(void);
 void leg_init(void);
 void Set_Motor_Target_Torque(LEG *leg);
-void Compute_Foot_Target_Torque(LEG *leg, const PD *gains, float feedforward_scale);
-void Apply_Foot_Target_Force(LEG *leg, const PD *gains, float feedforward_scale);
+void Compute_Foot_Target_Torque(LEG *leg, const PD *gains);
+void Apply_Foot_Target_Force(LEG *leg, const PD *gains);
 void Set_Motor_Target_Pos(LEG *leg);
 void Get_Now_Pos_Spd(uint8_t legid);
 
@@ -219,10 +215,8 @@ void Bezier_Trans_Inv(uint8_t legid, Point *Foot, Point *Bezier, float Delta_x, 
 
 void line(uint8_t legid, float start_x, float start_z, float end_x, float end_z, float T, float t, PD *Swing);
 void Cycloid(uint8_t legid, float start_x, float start_z, float end_x, float max_z, float T, float t, PD *Swing);
-void Bezier(uint8_t legid, float start_x, float start_z, float end_x, float end_z, float max_z, float Delta_x, float Delta_z, float T, float t, PD *Swing);
-void Bezier_Stance(uint8_t legid, float start_x, float start_z, float end_x, float end_z,
-                   float max_z, float Delta_x, float Delta_z, float T, float t,
-                   const PD *Stance, float feedforward_scale);
+void Bezier(uint8_t legid, float start_x, float start_z, float end_x, float end_z,
+            float max_z, float Delta_x, float Delta_z, float T, float t, const PD *gains);
 
 float VMC_Filter(float Input_Value, float filter_buf[], float Max_AMP, float first_order_value, float first_order_last_value);
 void ano_tc(void);

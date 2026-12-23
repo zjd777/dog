@@ -551,12 +551,12 @@ static bool test_stick_moved()
 
 static void apply_test_torque(LEG *test_leg, const foot &target)
 {
-    // 摆动、回程和保持共用足端 PD，悬空测试不加前馈或额外关节力矩。
+    // 摆动、回程和保持共用足端 PD。
     PD gains = {};
     gains.Kp_x = gains.Kp_z = test_kp;
     gains.Kd_x = gains.Kd_z = suspended_kd_z;
     test_leg->Foot_Target = target;
-    Apply_Foot_Target_Force(test_leg, &gains, 0.0f);
+    Apply_Foot_Target_Force(test_leg, &gains);
 }
 
 // 两种测试只记录控制期间的掉线和异常挡位，正常拨低不占用快照。

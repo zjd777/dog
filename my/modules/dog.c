@@ -698,8 +698,8 @@ void PD_Control(PD *Param, Point *Target_Pos, Point *Now_Pos, Point *VMC_Output)
     Param->differ_z = Param->Kd_z * (1 - Param->k_z) * (Param->err_z - Param->last_err_z) + Param->k_z * Param->last_differ_z;
 
     // 计算输出虚拟力
-    VMC_Output->x = Param->Kp_x * Param->err_x + Param->differ_x + Param->Feedforward_x;
-    VMC_Output->z = Param->Kp_z * Param->err_z + Param->differ_z + Param->Feedforward_z;
+    VMC_Output->x = Param->Kp_x * Param->err_x + Param->differ_x;
+    VMC_Output->z = Param->Kp_z * Param->err_z + Param->differ_z;
 
     // 传递参数
     Param->last_err_x = Param->err_x;
@@ -782,40 +782,30 @@ void Cycloid(uint8_t legid, float start_x, float start_z, float end_x, float max
  * @brief [Codex 修改] 将单腿的足端目标换算为髋、膝力矩，供起立、保持和行走共用。
  * @param leg Foot_Target 为轨迹目标，Foot 为电机反馈经正解得到的足端状态。
  * @param gains X、Z 方向的足端刚度（N/m）和阻尼（N·s/m）。
- * @param feedforward_scale 竖直支撑前馈的比例。
  * @details 用位置误差和速度误差算虚拟力，经雅可比转置换成输出轴力矩。
  *          保持时目标速度为零。Set_Motor_Target_Torque 统一限幅后写入电机目标。
  */
-void Compute_Foot_Target_Torque(LEG *leg, const PD *gains, float feedforward_scale)
+void Compute_Foot_Target_Torque(LEG *leg, const PD *gains)
 {
-    float support_z = gains->Feedforward_z;
-#if LOAD_POSTURE_ACTIVE && STAND_FEEDFORWARD_ENABLE
-    // 默认使用前腿前馈，后腿单独取值，再统一乘阶段倍率。
-    const uint8_t id = leg->const_param.id;
-    if (id == Leg_Rear_Right || id == Leg_Rear_Left) {
-        support_z = rear_support_z;
-    }
-#endif
     leg->VMC_Output_Force = (Point){
         gains->Kp_x * (leg->Foot_Target.p.x - leg->Foot.p.x) +
         gains->Kd_x * (leg->Foot_Target.v.x - leg->Foot.v.x),
         0.0f,
         gains->Kp_z * (leg->Foot_Target.p.z - leg->Foot.p.z) +
-        gains->Kd_z * (leg->Foot_Target.v.z - leg->Foot.v.z) +
-        support_z * feedforward_scale
+        gains->Kd_z * (leg->Foot_Target.v.z - leg->Foot.v.z)
     };
     VMC_Jacobi_Matrix(leg, &leg->const_param, &leg->VMC_Output_Force, &leg->Motor_Torque);
 }
 
-void Apply_Foot_Target_Force(LEG *leg, const PD *gains, float feedforward_scale)
+void Apply_Foot_Target_Force(LEG *leg, const PD *gains)
 {
-    Compute_Foot_Target_Torque(leg, gains, feedforward_scale);
+    Compute_Foot_Target_Torque(leg, gains);
     Set_Motor_Target_Torque(leg);
 }
 
-static void track_bezier(uint8_t legid, float start_x, float start_z, float end_x, float end_z,
-                         float max_z, float Delta_x, float Delta_z, float T, float t,
-                         const PD *gains, float feedforward_scale)
+// 摆动腿和支撑腿共用轨迹跟踪，位置单位 m，时间单位 s。
+void Bezier(uint8_t legid, float start_x, float start_z, float end_x, float end_z,
+            float max_z, float Delta_x, float Delta_z, float T, float t, const PD *gains)
 {
     if (legid > 3)
         return;
@@ -825,42 +815,7 @@ static void track_bezier(uint8_t legid, float start_x, float start_z, float end_
     Point position = bezier_trajectory(legid, start_x, start_z, end_x, end_z, max_z, Delta_x, Delta_z, T, t, &velocity);
     Coordinate_Transform(&position, &leg[legid].Foot_Target.p, Euler_Angle.Pitch, &leg[legid], legid);
     Coordinate_Transform(&velocity, &leg[legid].Foot_Target.v, Euler_Angle.Pitch, &leg[legid], legid);
-    Apply_Foot_Target_Force(&leg[legid], gains, feedforward_scale);
-}
-
-/**
- * @brief 足端走贝塞尔曲线,摆动相使用
- * @param legid 输入腿的id,判断是哪只腿走摆线(涉及速度取正取负)
- * @param start_x,start_z 腿坐标系下曲线始端
- * @param end_x,end_z 腿坐标系下曲线末端
- * @param max_z 曲线的最大高度,如果不限制写0,向腿坐标系z轴正向摆为-,向腿坐标系z轴负向摆为+
- * @param Delta_x,Delta_z 在腿坐标系下,贝塞尔曲线的原点坐标
- * @param T 做整个动作需要的时间
- * @param t 这个动作已经做的时间
- * @param Swing PD控制摆动相参数
- */
-void Bezier(uint8_t legid, float start_x, float start_z, float end_x, float end_z, float max_z, float Delta_x, float Delta_z, float T, float t, PD *Swing)
-{
-    track_bezier(legid, start_x, start_z, end_x, end_z, max_z, Delta_x, Delta_z, T, t, Swing, 0.0f);
-}
-
-/**
- * @brief 足端走贝塞尔曲线,walk状态支撑相使用
- * @param legid 输入腿的id,判断是哪只腿走摆线(涉及速度取正取负)
- * @param start_x,start_z 腿坐标系下曲线始端
- * @param end_x,end_z 腿坐标系下曲线末端
- * @param max_z 曲线的最大高度,如果不限制写0,向腿坐标系z轴正向摆为-,向腿坐标系z轴负向摆为+
- * @param Delta_x,Delta_z 在腿坐标系下,贝塞尔曲线的原点坐标
- * @param T 做整个动作需要的时间
- * @param t 这个动作已经做的时间
- * @param Stance 支撑相支撑的参数
- * @param feedforward_scale 支撑前馈的当前比例
- */
-void Bezier_Stance(uint8_t legid, float start_x, float start_z, float end_x, float end_z,
-                   float max_z, float Delta_x, float Delta_z, float T, float t,
-                   const PD *Stance, float feedforward_scale)
-{
-    track_bezier(legid, start_x, start_z, end_x, end_z, max_z, Delta_x, Delta_z, T, t, Stance, feedforward_scale);
+    Apply_Foot_Target_Force(&leg[legid], gains);
 }
 
 /**

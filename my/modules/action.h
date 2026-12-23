@@ -33,22 +33,16 @@ static const float suspended_kd_z = 12.0f;
 // 仅正式承重组允许使用较高限幅。遥控测试始终按悬空处理。
 #define LOAD_POSTURE_ACTIVE (STAND_LOAD_TEST && !SINGLE_LEG_REMOTE_TEST && !FOUR_LEG_REMOTE_TEST)
 
-// 关闭前馈时也跳过起立前的预加载等待。
-#ifndef STAND_FEEDFORWARD_ENABLE
-#define STAND_FEEDFORWARD_ENABLE 1
-#endif
-
 // 第一阶段只做承重姿态测试，验证后再单独放开行走。
 static const bool allow_loaded_walk = false;
 
-#if LOAD_POSTURE_ACTIVE && !defined(__cplusplus)
-// 四脚支撑时每条腿的前馈（N），向下为负，已计入后置电池。
-static const float front_support_z = -21.5f;
-static const float rear_support_z = -25.1f;
-static const PD load_pd = {
-    .Kp_x = 300.0f, .Kd_x = 8.0f,
-    .Kp_z = 600.0f, .Kd_z = 16.0f,
-    .Feedforward_z = STAND_FEEDFORWARD_ENABLE ? front_support_z : 0.0f,
+#ifndef __cplusplus
+// 正式起立、保持、下蹲和行走共用足端 PD。刚度单位 N/m，阻尼单位 N·s/m。
+static const PD foot_pd = {
+    .Kp_x = LOAD_POSTURE_ACTIVE ? 300.0f : suspended_kp,
+    .Kd_x = 8.0f,
+    .Kp_z = LOAD_POSTURE_ACTIVE ? 1000.0f : suspended_kp,
+    .Kd_z = LOAD_POSTURE_ACTIVE ? 20.0f : suspended_kd_z,
 };
 #endif
 
@@ -100,8 +94,7 @@ bool Judge_Keep_State(void);
 void Stand_Up(float t, float tm, float *h);
 void Squat_Down(float t, float tm, float *x, float *z);
 bool Abs_Diff_Judge(float a, float b, float Max_Diff);
-void Keep_All_Leg(float X0, float X1, float X2, float X3, float Z0, float Z1, float Z2, float Z3, const PD *Stance,
-                  float feedforward_scale);
+void Keep_All_Leg(float X0, float X1, float X2, float X3, float Z0, float Z1, float Z2, float Z3, const PD *Stance);
 void Keep_One_Leg(uint8_t legid, float X, float Z, PD *Stance);
 
 #endif

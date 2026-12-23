@@ -22,21 +22,6 @@
 // #include "A1_motor.h"
 #include "pos_ctrl.h"
 
-// ===== 四脚起立参数，开关见 action.h 的 STAND_LOAD_TEST =====
-static const float preload_time_s = 2.0f; // 仅从 Start 起立且开启前馈时预加载
-static const float preload_ratio = 0.80f; // 各腿预加载至自身支撑前馈的 80%
-
-// 起立、下蹲、保持共用。刚度单位 N/m，阻尼单位 N·s/m。
-#if LOAD_POSTURE_ACTIVE
-static const PD posture_pd = load_pd;
-#else
-static const PD posture_pd = {
-    .Kp_x = suspended_kp, .Kd_x = 8.0f,
-    .Kp_z = suspended_kp, .Kd_z = suspended_kd_z,
-    .Feedforward_z = 0.0f,
-};
-#endif
-
 action_param Action_Param = {
 
     // 全状态通用参数
@@ -47,34 +32,26 @@ action_param Action_Param = {
                  {0, 0, 0}},
     // Keep状态参数
     .Max_Diff = 0.030f, // 起立、下蹲到位要求每条腿 X、Z 误差均小于 30 mm
-    .VMC_Stance_Keep = {posture_pd, posture_pd, posture_pd, posture_pd},
-    .Posctrl_keep = {0, 0, 0},
-		.keep_type = 0,
-		
-    // Stand状态参数
-//    .stand_height = {0.2, 0.2, 0.2, 0.2},
-		.stand_height = {0.30f, 0.30f, 0.30f, 0.30f}, // [Codex 修改] 髋轴到足端球心的竖直距离，单位 m。
+    .VMC_Stance_Keep = {foot_pd, foot_pd, foot_pd, foot_pd},
+    .Posctrl_keep = {0},
+    .keep_type = 0,
 
-    .stand_tm = 3.0f, // 起立时间（s），不含预加载
-    .VMC_Swing_Stand = {posture_pd, posture_pd, posture_pd, posture_pd},
-    .Posctrl_stand = {0, 0, 0},
+    // Stand状态参数
+    .stand_height = {0.30f, 0.30f, 0.30f, 0.30f}, // 髋轴到足端球心的目标竖直距离（m）
+    .stand_tm = 3.0f, // 起立时间（s）
+    .VMC_Swing_Stand = {foot_pd, foot_pd, foot_pd, foot_pd},
+    .Posctrl_stand = {0},
 
     // Squat状态参数;
     // 下蹲时四个足端球心均在各自髋轴后方 3 cm、下方 15 cm，单位 m。
     .squat_x = {-0.03f, -0.03f, -0.03f, -0.03f},
     .squat_z = {-0.15f, -0.15f, -0.15f, -0.15f},
     .squat_tm = 4.0f,
-    .VMC_Swing_Squat = {
-        {400, 1000, 0.5, 4000, 4000, 0.5, 0, 0},
-        {400, 1000, 0.5, 4000, 4000, 0.5, 0, 0},
-        {400, 1000, 0.5, 4000, 4000, 0.5, 0, 0},
-        {400, 1000, 0.5, 4000, 4000, 0.5, 0, 0},
-    },
-    .Posctrl_Squat = {0, 0.1, 2},
+    .VMC_Swing_Squat = {foot_pd, foot_pd, foot_pd, foot_pd},
+    .Posctrl_Squat = {.kp = 0.1f, .kw = 2.0f},
 };
 
 static float tick_start = 0; // 动作的开始时间(s)
-static float stand_preload_s; // 本次起立的预加载时长，姿态切换和悬空时为 0
 static bool low_posture;
 bool posture_timed_out = false; // 超时进入 Keep 后仍保持原目标，不能把超时当成到位。
 static Point keep_after_walk[4];
@@ -84,24 +61,12 @@ bool Is_Low_Posture(void)
     return low_posture;
 }
 
-// 三次插值在两端的变化率均为零，u 为 0～1 的时间进度。
-static float posture_progress(float u)
+static void Track_Posture_Line(float t, float tm, const float x[4], const float z[4], const PD gains[4])
 {
-    return u * u * (3.0f - 2.0f * u);
-}
-
-static void Track_Posture_Line(float t, float tm, float preload_s, const float x[4], const float z[4], const PD gains[4])
-{
-    // 预加载期间位置进度和目标速度保持为零，随后用完整的 tm 秒移动。
-    const float motion_t = fmaxf(t - preload_s, 0.0f);
-    const float u = tm > 0.0f ? fminf(motion_t / tm, 1.0f) : 1.0f;
-    const float progress = posture_progress(u);
+    // 三次插值让起立和下蹲的起点、终点速度均为零。
+    const float u = tm > 0.0f ? fminf(fmaxf(t / tm, 0.0f), 1.0f) : 1.0f;
+    const float progress = u * u * (3.0f - 2.0f * u);
     const float rate = tm > 0.0f ? 6.0f * u * (1.0f - u) / tm : 0.0f;
-    // 已承重的姿态切换全程保持四脚前馈。悬空配置的基础前馈为零。
-    float feedforward_scale = 1.0f;
-    if (preload_s > 0.0f)
-        feedforward_scale = t < preload_s ? preload_ratio * posture_progress(t / preload_s)
-                                         : preload_ratio + (1.0f - preload_ratio) * progress;
     for (uint8_t i = 0; i < 4; ++i)
     {
         const Point start = Action_Param.Init_Pos[i];
@@ -110,7 +75,7 @@ static void Track_Posture_Line(float t, float tm, float preload_s, const float x
         Get_Now_Pos_Spd(i);
         Coordinate_Transform(&position, &leg[i].Foot_Target.p, Euler_Angle.Pitch, &leg[i], i);
         Coordinate_Transform(&velocity, &leg[i].Foot_Target.v, Euler_Angle.Pitch, &leg[i], i);
-        Apply_Foot_Target_Force(&leg[i], &gains[i], feedforward_scale);
+        Apply_Foot_Target_Force(&leg[i], &gains[i]);
     }
 }
 
@@ -151,7 +116,7 @@ void Stand_Up(float t, float tm, float *h)
 
         const float x[4] = {0};
         const float z[4] = {-h[0], -h[1], -h[2], -h[3]};
-        Track_Posture_Line(t, tm, stand_preload_s, x, z, Action_Param.VMC_Swing_Stand);
+        Track_Posture_Line(t, tm, x, z, Action_Param.VMC_Swing_Stand);
     }
     else
     {
@@ -188,7 +153,7 @@ void Squat_Down(float t, float tm, float *x, float *z)
     }
     else if (Get_Now_Ctrl_State() == Force_Ctrl)
     {
-        Track_Posture_Line(t, tm, 0.0f, x, z, Action_Param.VMC_Stance_Keep);
+        Track_Posture_Line(t, tm, x, z, Action_Param.VMC_Swing_Squat);
     }
     else
     {
@@ -286,8 +251,7 @@ void Cross_leg(float t)
 }
 
 
-void Keep_All_Leg(float X0, float X1, float X2, float X3, float Z0, float Z1, float Z2, float Z3, const PD *Stance,
-                  float feedforward_scale)
+void Keep_All_Leg(float X0, float X1, float X2, float X3, float Z0, float Z1, float Z2, float Z3, const PD *Stance)
 {
     Point p[4] = {{X0, 0, Z0},
                   {X1, 0, Z1},
@@ -306,7 +270,7 @@ void Keep_All_Leg(float X0, float X1, float X2, float X3, float Z0, float Z1, fl
             Get_Now_Pos_Spd(i);
             // [Codex 修改] 保持使用固定足端，清掉上一动作的目标速度。
             leg[i].Foot_Target.v = (Point){0};
-            Apply_Foot_Target_Force(&leg[i], &Stance[i], feedforward_scale);
+            Apply_Foot_Target_Force(&leg[i], &Stance[i]);
         }
     }
     else
@@ -454,7 +418,7 @@ void keep_run()
     {
         Keep_All_Leg(keep_after_walk[0].x, keep_after_walk[1].x, keep_after_walk[2].x, keep_after_walk[3].x,
                      keep_after_walk[0].z, keep_after_walk[1].z, keep_after_walk[2].z, keep_after_walk[3].z,
-                     gains, 1.0f);
+                     gains);
         SetDogChangeAble(ENABLE);
         return;
     }
@@ -462,7 +426,7 @@ void keep_run()
     {
         Keep_All_Leg(Action_Param.squat_x[0], Action_Param.squat_x[1], Action_Param.squat_x[2], Action_Param.squat_x[3],
                      Action_Param.squat_z[0], Action_Param.squat_z[1], Action_Param.squat_z[2], Action_Param.squat_z[3],
-                     gains, 1.0f);
+                     gains);
         SetDogChangeAble(ENABLE);
         return;
     }
@@ -472,7 +436,7 @@ void keep_run()
         Keep_All_Leg(0, 0, 0, 0,
                      -Action_Param.stand_height[0], -Action_Param.stand_height[1],
                      -Action_Param.stand_height[2], -Action_Param.stand_height[3],
-                     gains, 1.0f);
+                     gains);
         SetDogChangeAble(ENABLE);
     }
 		else if(Action_Param.keep_type == 1)
@@ -485,7 +449,7 @@ void keep_run()
 			Keep_All_Leg(Action_Param.Init_Pos[0].x,  Action_Param.Init_Pos[1].x, 
 									Action_Param.Init_Pos[2].x, Action_Param.Init_Pos[3].x,
 									 -Action_Param.stand_height[0], -Action_Param.stand_height[1],
-										 -Action_Param.stand_height[2], -Action_Param.stand_height[3], gains, 1.0f);
+										 -Action_Param.stand_height[2], -Action_Param.stand_height[3], gains);
 			SetDogChangeAble(ENABLE);
 		}
 }
@@ -532,9 +496,6 @@ void squat_run() // 执行动作
 
 void stand_enter(void) // 切换到stand状态时执行一次
 {
-    // 仅从 Start 解锁时建立支撑，从低姿态恢复站立不重复加载。
-    stand_preload_s = (posture_pd.Feedforward_z != 0.0f && GetLastDogState() == Start)
-                      ? preload_time_s : 0.0f;
     // [Codex 修改] 首次四腿起立使用机身坐标，电机内置 K_p/K_w 置零。
     low_posture = false;
     Change_Ctrl_State(Force_Ctrl);
@@ -551,7 +512,7 @@ void stand_run(void) // 执行动作
     GetTick();
     float t = Time_Points_Param.Now_Tick - tick_start;
     Stand_Up(t, Action_Param.stand_tm, Action_Param.stand_height);
-    finish_posture_if_ready(t, stand_preload_s + Action_Param.stand_tm);
+    finish_posture_if_ready(t, Action_Param.stand_tm);
 }
 
 void stand_exit(void)

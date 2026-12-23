@@ -154,7 +154,7 @@ static void update_remote_state()
         if (posture_timed_out ? (posture_selected && posture_changed) : change_posture)
             ChangeDogState(low_requested ? Squat : Stand);
         // 超时禁止起步。即使之前已到位，起步前也要复查四腿当前的 X、Z 误差。
-        else if ((!STAND_LOAD_TEST || (allow_loaded_walk && STAND_FEEDFORWARD_ENABLE)) &&
+        else if ((!STAND_LOAD_TEST || allow_loaded_walk) &&
                  !posture_timed_out && allow_walk && posture_selected && stick_moved && Judge_Keep_State())
         {
             Set_Walk_Dire(direction);
@@ -280,7 +280,7 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)
         const DOG_State before = GetNowDogState();
         DogFSM();
         const DOG_State after = GetNowDogState();
-        // 进入起立时响一次（含首次预加载），起立或下蹲到位后再响一次。
+        // 进入起立时响一次，起立或下蹲到位后再响一次。
         const bool stand_started = before != Stand && after == Stand;
         const bool posture_done = (before == Stand || before == Squat) && after == Keep && !posture_timed_out;
         if (stand_started || posture_done)

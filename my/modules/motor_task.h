@@ -44,7 +44,6 @@ typedef struct
  * 阻尼：W=T=K_p=0，K_w>0；P不起作用，不保持原位置。
  * 力矩（含足端VMC）：T=目标力矩，K_p=K_w=0；P/W不起作用。
  * 零力矩：T=K_p=K_w=0；P/W不起作用，不保持位置。
- * 混控：P/W=目标位置/速度，T=前馈力矩，K_p>0，K_w>=0。
  * 输出力矩=T+K_p*(P-反馈位置)+K_w*(W-反馈速度)。
  * 以下为输出轴端的协议表示范围，不是实际可用上限：
  * P约±65051 rad（多圈），W约±127 rad/s，T约±810 N·m；
@@ -96,7 +95,7 @@ extern Single_Leg_Debug single_leg_debug;
 //
 
 struct Pos_motor;
-/* 仅设置全部逻辑槽的增益，不发送、不使能、不叠加 Tfb。 */
+/* 仅设置全部逻辑槽的增益，不发送、不使能。 */
 void Set_All_Motor_Param(const struct Pos_motor *param);
 
 // void motor_task_init();
