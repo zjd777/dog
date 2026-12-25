@@ -184,6 +184,12 @@ static void update_remote_state()
 // PB15 由 TIM12_CH2 输出 4 kHz，TIM8 每毫秒倒计时，不阻塞电机控制。
 static volatile uint16_t beep_remaining_ms = 0;
 
+static void beep_once()
+{
+    if (beep_remaining_ms > 0 || HAL_TIM_PWM_Start(&htim12, TIM_CHANNEL_2) == HAL_OK)
+        beep_remaining_ms = 500;
+}
+
 void Task1ms_Callback()
 {
     if (control_system_init_bl)
@@ -212,7 +218,6 @@ void Task25ns_Callback (){
 uint8_t control_task_init(bool enable_imu)
 {
     control_system_init_bl = 0;
-    //三个初始化
     if (enable_imu && !IMU_Init())
         return 0U;
 
@@ -223,6 +228,9 @@ uint8_t control_task_init(bool enable_imu)
     imu_enabled = enable_imu;
     HAL_TIM_Base_Start_IT(&htim8);
     control_system_init_bl = 1;
+    // IMU 校准成功后，等 TIM8 开始计时再响，避免初始化期间无法停音。
+    if (imu_enabled)
+        beep_once();
     return 1U;
 }
 
@@ -280,15 +288,9 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)
         const DOG_State before = GetNowDogState();
         DogFSM();
         const DOG_State after = GetNowDogState();
-        // 进入起立时响一次，起立或下蹲到位后再响一次。
-        const bool stand_started = before != Stand && after == Stand;
-        const bool posture_done = (before == Stand || before == Squat) && after == Keep && !posture_timed_out;
-        if (stand_started || posture_done)
-        {
-            // 下蹲完成后立即起立时，提示音从新动作开始重新计时。
-            if (beep_remaining_ms > 0 || HAL_TIM_PWM_Start(&htim12, TIM_CHANNEL_2) == HAL_OK)
-                beep_remaining_ms = 500;
-        }
+        // 仅起立、下蹲正常到位时响，动作开始和超时转 Keep 均静音。
+        if ((before == Stand || before == Squat) && after == Keep && !posture_timed_out)
+            beep_once();
         // 正式模式每 3 ms 完成一轮，Start 没有动作输出。
         if (after != Start)
             control_output_commit(true);

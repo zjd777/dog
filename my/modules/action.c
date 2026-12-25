@@ -31,22 +31,31 @@ action_param Action_Param = {
                  {0, 0, 0},
                  {0, 0, 0}},
     // Keep状态参数
-    .Max_Diff = 0.030f, // 起立、下蹲到位要求每条腿 X、Z 误差均小于 30 mm
+    .Max_Diff = 0.030f, // X 轴及悬空 Z 轴的到位误差上限（m）
     .VMC_Stance_Keep = {foot_pd, foot_pd, foot_pd, foot_pd},
     .Posctrl_keep = {0},
     .keep_type = 0,
 
     // Stand状态参数
-    .stand_height = {0.30f, 0.30f, 0.30f, 0.30f}, // 髋轴到足端球心的目标竖直距离（m）
-    .stand_tm = 3.0f, // 起立时间（s）
+#if LOAD_POSTURE_ACTIVE
+    // 右前、右后、左后、左前。承重期望前 270、后 300 mm，分别补偿 22、25 mm 静差。
+    .stand_height = {0.292f, 0.325f, 0.325f, 0.292f},
+#else
+    .stand_height = {0.30f, 0.30f, 0.30f, 0.30f},
+#endif
+    .stand_tm = 4.0f, // 起立时间（s）
     .VMC_Swing_Stand = {foot_pd, foot_pd, foot_pd, foot_pd},
     .Posctrl_stand = {0},
 
     // Squat状态参数;
-    // 下蹲时四个足端球心均在各自髋轴后方 3 cm、下方 15 cm，单位 m。
     .squat_x = {-0.03f, -0.03f, -0.03f, -0.03f},
+#if LOAD_POSTURE_ACTIVE
+    // 足端后移 30 mm 后，按前 170、后 200 mm 的期望高度分别补偿 25、22 mm，Z 向上为正。
+    .squat_z = {-0.195f, -0.222f, -0.222f, -0.195f},
+#else
     .squat_z = {-0.15f, -0.15f, -0.15f, -0.15f},
-    .squat_tm = 4.0f,
+#endif
+    .squat_tm = 2.5f, // 下蹲时间（s）
     .VMC_Swing_Squat = {foot_pd, foot_pd, foot_pd, foot_pd},
     .Posctrl_Squat = {.kp = 0.1f, .kw = 2.0f},
 };
@@ -318,12 +327,19 @@ bool Abs_Diff_Judge(float a, float b, float Max_Diff)
 
 bool Judge_Keep_State(void)
 {
-    // 姿态结束和起步前都按当前目标检查，收步后各腿的保持位置可能不同。
     for (uint8_t i = 0; i < 4; ++i)
     {
         const Point target = leg[i].Foot_Target.p;
+        float expected_z = target.z;
+        if (LOAD_POSTURE_ACTIVE)
+        {
+            // 承重时按期望实际高度验收，PD 目标中的静差补偿不计入误差（m）。
+            const bool front = i == Leg_Front_Right || i == Leg_Front_Left;
+            expected_z = low_posture ? (front ? -0.170f : -0.200f)
+                                     : (front ? -0.270f : -0.300f);
+        }
         if (!Abs_Diff_Judge(leg[i].Foot.p.x, target.x, Action_Param.Max_Diff) ||
-            !Abs_Diff_Judge(leg[i].Foot.p.z, target.z, Action_Param.Max_Diff))
+            !Abs_Diff_Judge(leg[i].Foot.p.z, expected_z, LOAD_POSTURE_ACTIVE ? 0.015f : Action_Param.Max_Diff))
             return false;
     }
     return true;
@@ -456,11 +472,20 @@ void keep_run()
 
 static void finish_posture_if_ready(float elapsed, float duration)
 {
+    static float reached_since;
     if (elapsed < duration)
+    {
+        reached_since = 0.0f;
         return;
+    }
 
-    // 轨迹结束后最多再等 2 秒。截止拍已到位时按正常完成处理。
-    const bool reached = Judge_Keep_State();
+    // 轨迹结束后四腿须连续到位 200 ms，任一轴超差就重新计时，最多等 2 s。
+    if (!Judge_Keep_State())
+        reached_since = 0.0f;
+    else if (reached_since == 0.0f)
+        reached_since = elapsed;
+
+    const bool reached = reached_since > 0.0f && elapsed >= reached_since + 0.2f;
     if (!reached && elapsed < duration + 2.0f)
         return;
 

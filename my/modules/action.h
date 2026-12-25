@@ -25,9 +25,7 @@
 #define STAND_LOAD_TEST 1
 #endif
 
-// 正式悬空的姿态和行走共用刚度（N/m），X 阻尼由各动作单独设置。
-// Z 阻尼（N·s/m）也用于单腿、四腿遥控测试的两个方向。
-static const float suspended_kp = 300.0f;
+// 悬空 Z 阻尼（N·s/m）也用于单腿、四腿遥控测试的两个方向。
 static const float suspended_kd_z = 12.0f;
 
 // 仅正式承重组允许使用较高限幅。遥控测试始终按悬空处理。
@@ -38,12 +36,20 @@ static const bool allow_loaded_walk = false;
 
 #ifndef __cplusplus
 // 正式起立、保持、下蹲和行走共用足端 PD。刚度单位 N/m，阻尼单位 N·s/m。
+#if LOAD_POSTURE_ACTIVE
+// 承重
 static const PD foot_pd = {
-    .Kp_x = LOAD_POSTURE_ACTIVE ? 300.0f : suspended_kp,
-    .Kd_x = 8.0f,
-    .Kp_z = LOAD_POSTURE_ACTIVE ? 1000.0f : suspended_kp,
-    .Kd_z = LOAD_POSTURE_ACTIVE ? 20.0f : suspended_kd_z,
+    .Kp_x = 300.0f,  .Kd_x = 8.0f,
+    .Kp_z = 1000.0f, .Kd_z = 16.0f,
 };
+#else
+// 悬空
+static const float suspended_kp = 300.0f;
+static const PD foot_pd = {
+    .Kp_x = suspended_kp, .Kd_x = 8.0f,
+    .Kp_z = suspended_kp, .Kd_z = suspended_kd_z,
+};
+#endif
 #endif
 
 typedef enum
