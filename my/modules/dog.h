@@ -100,6 +100,7 @@ typedef struct
     float last_err_z;    // z方向上一时刻误差
     float differ_z;      // z方向当前微分项大小
     float last_differ_z; // z方向上一时刻微分项大小
+    float Feedforward_z; // 行走支撑腿额外前馈（N），向下为负
 } PD;
 
 typedef struct

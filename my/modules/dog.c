@@ -792,7 +792,7 @@ void Compute_Foot_Target_Torque(LEG *leg, const PD *gains)
         gains->Kd_x * (leg->Foot_Target.v.x - leg->Foot.v.x),
         0.0f,
         gains->Kp_z * (leg->Foot_Target.p.z - leg->Foot.p.z) +
-        gains->Kd_z * (leg->Foot_Target.v.z - leg->Foot.v.z)
+        gains->Kd_z * (leg->Foot_Target.v.z - leg->Foot.v.z) + gains->Feedforward_z
     };
     VMC_Jacobi_Matrix(leg, &leg->const_param, &leg->VMC_Output_Force, &leg->Motor_Torque);
 }
