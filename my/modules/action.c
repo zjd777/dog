@@ -38,8 +38,8 @@ action_param Action_Param = {
 
     // Stand状态参数
 #if LOAD_POSTURE_ACTIVE
-    // 右前、右后、左后、左前。承重期望前 270、后 300 mm，分别补偿 22、25 mm 静差。
-    .stand_height = {0.292f, 0.325f, 0.325f, 0.292f},
+    // 承重直立期望四腿均为 280 mm，预留 27 mm 静差。
+    .stand_height = {0.307f, 0.307f, 0.307f, 0.307f},
 #else
     .stand_height = {0.30f, 0.30f, 0.30f, 0.30f},
 #endif
@@ -123,7 +123,7 @@ void Stand_Up(float t, float tm, float *h)
         // line(2, Action_Param.Init_Pos[2].x, Action_Param.Init_Pos[2].z, 0, -h[2], tm, t, &Action_Param.VMC_Swing_Stand[2]);
         // line(3, Action_Param.Init_Pos[3].x, Action_Param.Init_Pos[3].z, 0, -h[3], tm, t, &Action_Param.VMC_Swing_Stand[3]);
 
-        const float x[4] = {0};
+        const float x[4] = {stand_x_m, stand_x_m, stand_x_m, stand_x_m};
         const float z[4] = {-h[0], -h[1], -h[2], -h[3]};
         Track_Posture_Line(t, tm, x, z, Action_Param.VMC_Swing_Stand);
     }
@@ -336,7 +336,7 @@ bool Judge_Keep_State(void)
             // 承重时按期望实际高度验收，PD 目标中的静差补偿不计入误差（m）。
             const bool front = i == Leg_Front_Right || i == Leg_Front_Left;
             expected_z = low_posture ? (front ? -0.170f : -0.200f)
-                                     : (front ? -0.270f : -0.300f);
+                                     : -0.280f;
         }
         if (!Abs_Diff_Judge(leg[i].Foot.p.x, target.x, Action_Param.Max_Diff) ||
             !Abs_Diff_Judge(leg[i].Foot.p.z, expected_z, LOAD_POSTURE_ACTIVE ? 0.015f : Action_Param.Max_Diff))
@@ -449,7 +449,7 @@ void keep_run()
     // [Codex 修改] 两种保持方式都用负 Z 站高；按实测 X 保持时，左侧两腿直接沿用各自的 X。
     if (Action_Param.keep_type == 0)
     {
-        Keep_All_Leg(0, 0, 0, 0,
+        Keep_All_Leg(stand_x_m, stand_x_m, stand_x_m, stand_x_m,
                      -Action_Param.stand_height[0], -Action_Param.stand_height[1],
                      -Action_Param.stand_height[2], -Action_Param.stand_height[3],
                      gains);

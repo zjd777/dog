@@ -31,15 +31,19 @@ static const float suspended_kd_z = 12.0f;
 // 仅正式承重组允许使用较高限幅。遥控测试始终按悬空处理。
 #define LOAD_POSTURE_ACTIVE (STAND_LOAD_TEST && !SINGLE_LEG_REMOTE_TEST && !FOUR_LEG_REMOTE_TEST)
 
-// 第一阶段只做承重姿态测试，验证后再单独放开行走。
+// 承重原地踏步优先于连续行走。两项都设为 false 时只做静态姿态。
+static const bool loaded_step_test = LOAD_POSTURE_ACTIVE;
 static const bool allow_loaded_walk = false;
+
+// 起立、直立保持和原地踏步共用 X 中心。承重时在髋轴后方 50 mm，悬空时居中。
+static const float stand_x_m = LOAD_POSTURE_ACTIVE ? -0.050f : 0.0f;
 
 #ifndef __cplusplus
 // 正式起立、保持、下蹲和行走共用足端 PD。刚度单位 N/m，阻尼单位 N·s/m。
 #if LOAD_POSTURE_ACTIVE
 // 承重
 static const PD foot_pd = {
-    .Kp_x = 300.0f,  .Kd_x = 8.0f,
+    .Kp_x = 400.0f,  .Kd_x = 8.0f,
     .Kp_z = 1000.0f, .Kd_z = 16.0f,
 };
 #else

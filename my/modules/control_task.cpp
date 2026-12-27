@@ -100,6 +100,7 @@ static void update_remote_state()
     static bool saw_hold = false;
     static uint8_t last_posture; // 超时后只响应新拨入的 SWA 姿态，避免自动重试。
     static uint32_t last_stick_tick;
+    static bool step_ready = false;
 
     const uint8_t input = remote_input;
     const bool hold = (input & RemoteHold) != 0U;
@@ -120,6 +121,7 @@ static void update_remote_state()
         }
         armed = false;
         saw_hold = false;
+        step_ready = false;
         return;
     }
 
@@ -147,6 +149,11 @@ static void update_remote_state()
 
     const bool change_posture = posture_selected && low_requested != Is_Low_Posture();
     const dire_state direction = (input & RemoteBackward) != 0U ? Back : Front;
+    // 只接受直立 Keep 中回中后的首次前推，起立期间或踏步结束时一直推杆不会触发。
+    const bool walk_requested = loaded_step_test ? (step_ready && (input & RemoteForward))
+                                                 : ((!STAND_LOAD_TEST || allow_loaded_walk) && stick_moved);
+    step_ready = loaded_step_test && GetNowDogState() == Keep && !Is_Low_Posture() &&
+                 allow_walk && (input & RemoteNormalPosture) && !posture_timed_out && !stick_moved;
     switch (GetNowDogState())
     {
     case Keep:
@@ -154,8 +161,7 @@ static void update_remote_state()
         if (posture_timed_out ? (posture_selected && posture_changed) : change_posture)
             ChangeDogState(low_requested ? Squat : Stand);
         // 超时禁止起步。即使之前已到位，起步前也要复查四腿当前的 X、Z 误差。
-        else if ((!STAND_LOAD_TEST || allow_loaded_walk) &&
-                 !posture_timed_out && allow_walk && posture_selected && stick_moved && Judge_Keep_State())
+        else if (!posture_timed_out && allow_walk && posture_selected && walk_requested && Judge_Keep_State())
         {
             Set_Walk_Dire(direction);
             ChangeDogState(Walk);
@@ -168,7 +174,8 @@ static void update_remote_state()
         if (hold || !posture_selected || change_posture ||
             (stick_moved && direction != gait_param.Dire))
             Request_Walk_Stop();
-        else if (gait_param.Walk_State != WalkCenterRequested)
+        // 承重原地踏步由步态计时结束，松杆不追加收步。
+        else if (!loaded_step_test && gait_param.Walk_State != WalkCenterRequested)
         {
             if (stick_moved)
                 gait_param.Walk_State = Later;
@@ -256,6 +263,71 @@ void control_task()
         remote_input = read_remote_input();         //读取状态参数，并更新到全局变量，在tim3的定时器里去使用
 }
 
+//读取行走的信息的
+// 只保留最近一次承重踏步，调试器可直接导出 step_log。腿按腿号、电机按通信 ID 排列。
+struct StepSample
+{
+    uint32_t time_ms;
+    uint32_t swing_mask; // 第 i 位为 1 表示腿 i 正在摆动，换载时四位均为 0
+    float pitch_deg, roll_deg;
+    float target_z_m[4], actual_z_m[4];
+    float force_z_n[4], feedforward_z_n[4]; // 指令力已包含前馈，向下为负
+    float target_nm[MOTOR_COUNT], measured_nm[MOTOR_COUNT]; // 输出轴力矩
+    float target_x_m[4], actual_x_m[4], force_x_n[4];
+    float actual_vx[4], actual_vz[4]; // 足端相对髋轴的速度（m/s）
+};
+
+static constexpr uint32_t step_log_capacity = 320; // 10 ms 一条，覆盖两周期和末尾 200 ms 回中
+struct StepLog
+{
+    uint32_t count;
+    StepSample samples[step_log_capacity];
+};
+volatile StepLog step_log;
+
+static void record_step(bool entering)
+{
+    static uint32_t start_ms;
+    const uint32_t now = HAL_GetTick();
+    if (entering)
+    {
+        start_ms = now;
+        step_log.count = 0;
+    }
+
+    // 按起点安排采样，避免约 3 ms 的控制节拍把每次间隔都推迟到 12 ms。
+    const uint32_t elapsed = now - start_ms;
+    const uint32_t index = step_log.count;
+    if (index >= step_log_capacity || elapsed < index * 10U)
+        return;
+
+    volatile StepSample &sample = step_log.samples[index];
+    sample.time_ms = elapsed;
+    sample.pitch_deg = Euler_Angle.Pitch;
+    sample.roll_deg = Euler_Angle.Roll;
+    uint32_t swing_mask = 0;
+    for (uint8_t i = 0; i < 4; ++i)
+    {
+        if (gait_param.Leg_State[i] == Swing)
+            swing_mask |= 1U << i;
+        sample.target_z_m[i] = leg[i].Foot_Target.p.z;
+        sample.actual_z_m[i] = leg[i].Foot.p.z;
+        sample.force_z_n[i] = leg[i].VMC_Output_Force.z;
+        sample.feedforward_z_n[i] = gait_param.feedforward_z[i];
+        sample.target_x_m[i] = leg[i].Foot_Target.p.x;
+        sample.actual_x_m[i] = leg[i].Foot.p.x;
+        sample.force_x_n[i] = leg[i].VMC_Output_Force.x;
+        sample.actual_vx[i] = leg[i].Foot.v.x;
+        sample.actual_vz[i] = leg[i].Foot.v.z;
+    }
+    sample.swing_mask = swing_mask;
+    for (uint8_t id = 0; id < MOTOR_COUNT; ++id)
+    {
+        sample.target_nm[id] = motor[id].target.T;
+        sample.measured_nm[id] = motor[id].measure.T;
+    }
+    step_log.count = index + 1U; // 整条写完才计入有效记录
+}
 
 /**
  * @brief 定时器的中断回调函数
@@ -294,6 +366,9 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)
         // 正式模式每 3 ms 完成一轮，Start 没有动作输出。
         if (after != Start)
             control_output_commit(true);
+        // 急停和反馈故障沿用上方的退出路径，复位状态机不会清除记录。
+        if (loaded_step_test && (after == Walk || (before == Walk && after == Keep)) && !torque_fault_latched)
+            record_step(before != Walk);
     }
     else if (htim->Instance == TIM7)
     {
