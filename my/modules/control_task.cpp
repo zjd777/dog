@@ -277,7 +277,7 @@ struct StepSample
     float actual_vx[4], actual_vz[4]; // 足端相对髋轴的速度（m/s）
 };
 
-static constexpr uint32_t step_log_capacity = 320; // 10 ms 一条，覆盖两周期和末尾 200 ms 回中
+static constexpr uint32_t step_log_capacity = 300; // 10 ms 一条，可覆盖两周期 2.8 s
 struct StepLog
 {
     uint32_t count;
@@ -367,7 +367,7 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)
         if (after != Start)
             control_output_commit(true);
         // 急停和反馈故障沿用上方的退出路径，复位状态机不会清除记录。
-        if (loaded_step_test && (after == Walk || (before == Walk && after == Keep)) && !torque_fault_latched)
+        if (loaded_step_test && after == Walk && !torque_fault_latched)
             record_step(before != Walk);
     }
     else if (htim->Instance == TIM7)
