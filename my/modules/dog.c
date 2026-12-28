@@ -340,8 +340,29 @@ void VMC_Jacobi_Matrix(LEG *leg, Param *param, Point *VMC_Output, Order *Motor_T
 }
 */
 
+// [Codex 修改] 串联腿足端雅可比，供虚拟力映射和反馈力反算共用，元素单位 m/rad。
+typedef struct
+{
+    float j11, j12, j21, j22;
+} FootJacobian;
+
+// J 的行是足端 X/Z，列是髋/相对膝关节，与正解速度定义一致。
+static FootJacobian foot_jacobian(const Param *param, const Kine *joint)
+{
+    const float L1 = param->rod[0];
+    const float L2 = param->rod[1];
+    const float q1 = joint->Pos.Alpha;
+    const float q12 = q1 + joint->Pos.Beta;
+    return (FootJacobian){
+        L1 * cosf(q1) + L2 * cosf(q12),
+        L2 * cosf(q12),
+        L1 * sinf(q1) + L2 * sinf(q12),
+        L2 * sinf(q12)
+    };
+}
+
 /**
- * @brief 串联腿 J^T*F，将足端虚拟力转换为电机输出轴力矩。
+ * @brief [Codex 修改] 串联腿 J^T*F，将足端虚拟力转换为电机输出轴力矩，共用雅可比计算。
  * @param leg Joint中Alpha为髋角，Beta为相对膝角，单位rad。
  * @param param rod[0]/rod[1]为大腿/小腿长度(m)，方向符号取自关节标定。
  * @param VMC_Output 与正解相同的机身方向、髋轴原点下的足端虚拟力(N)。
@@ -349,19 +370,9 @@ void VMC_Jacobi_Matrix(LEG *leg, Param *param, Point *VMC_Output, Order *Motor_T
  */
 void VMC_Jacobi_Matrix(LEG *leg, Param *param, Point *VMC_Output, Order *Motor_Torque)
 {
-    const float L1 = param->rod[0];
-    const float L2 = param->rod[1];
-    const float q1 = leg->Joint.Pos.Alpha;
-    const float q12 = q1 + leg->Joint.Pos.Beta;
-
-    // J的行对应足端(x,z)，列对应关节(q1,q2)，与正解的速度定义一致。
-    const float j11 = L1 * cosf(q1) + L2 * cosf(q12);
-    const float j12 = L2 * cosf(q12);
-    const float j21 = L1 * sinf(q1) + L2 * sinf(q12);
-    const float j22 = L2 * sinf(q12);
-
-    const float tau_hip = j11 * VMC_Output->x + j21 * VMC_Output->z;
-    const float tau_knee = j12 * VMC_Output->x + j22 * VMC_Output->z;
+    const FootJacobian j = foot_jacobian(param, &leg->Joint);
+    const float tau_hip = j.j11 * VMC_Output->x + j.j21 * VMC_Output->z;
+    const float tau_knee = j.j12 * VMC_Output->x + j.j22 * VMC_Output->z;
     Motor_Torque->Alpha = tau_hip * param->motor_Alpha_dir;
     Motor_Torque->Beta = tau_knee * param->motor_Beta_dir;
 
@@ -376,6 +387,33 @@ void VMC_Jacobi_Matrix(LEG *leg, Param *param, Point *VMC_Output, Order *Motor_T
 
     // 任一关节异常，整条腿本次结果作废，TIM8 对所有参与电机发模式 0。
     *Motor_Torque = (Order){0};
+}
+
+/**
+ * @brief [Codex 修改] 使用关节反馈力矩反算足端等效反力，供调试观测。
+ * @param measured_torque 电机输出轴反馈力矩（N·m），Alpha 为髋、Beta 为膝。
+ * @param estimate 机身坐标系 X/Z 方向的估算反力（N）。
+ * @return 雅可比可逆时返回 true；奇异位形返回 false，输出保持原值。
+ */
+bool Estimate_Foot_Reaction(const LEG *leg, const Order *measured_torque, Point *estimate)
+{
+    const Param *param = &leg->const_param;
+    const FootJacobian j = foot_jacobian(param, &leg->Joint);
+    const float det = j.j11 * j.j22 - j.j12 * j.j21;
+    // 与逆解速度使用相同的奇异位形门槛：|sin(q2)| > 0.001。
+    if (!(fabsf(det) > 0.001f * param->rod[0] * param->rod[1]))
+        return false;
+
+    // 反馈已是输出轴 N·m，乘电机方向得到关节力矩；无需再次乘减速比。
+    const float tau_hip = measured_torque->Alpha * param->motor_Alpha_dir;
+    const float tau_knee = measured_torque->Beta * param->motor_Beta_dir;
+    // -J^(-T)*tau 为足端受到的等效外力，机身 X 向前、Z 向上；承重 Z 为正。
+    *estimate = (Point){
+        (j.j21 * tau_knee - j.j22 * tau_hip) / det,
+        0.0f,
+        (j.j12 * tau_hip - j.j11 * tau_knee) / det
+    };
+    return true;
 }
 
 /**

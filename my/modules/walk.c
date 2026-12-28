@@ -26,22 +26,38 @@
 #include "pos_ctrl.h"
 
 // 步长为前后端点的总距离，单位 m。
-#define step_length_m 0.060f // 正常行走前后各 3 cm
-#define step_height_m 0.015f // 正常抬脚高度
-#define low_step_length_m 0.040f
+#define step_length_m 0.02f
+#define step_height_m 0.050f // 直立前腿步高（m）
 #define low_step_height_m 0.005f
-static const float rear_step_height_m = 0.030f; // 仅承重原地踏步的后腿步高（m）
-static const float low_walk_center_x_m = -0.020f; // 低姿态行走和收步中心，髋轴后方 20 mm
-static const float hold_s = LOAD_POSTURE_ACTIVE ? 0.20f : 0.10f; // 半周期首尾各一次承重转移或悬空保持（s）
+static const float rear_step_height_m = 0.060f; // 直立后腿步高（m）
+static const float hold_s = 0.20f; // 半周期首尾各保持 200 ms
 // 已有 PD 静差承担四脚站立载荷，只补对角支撑时增加的部分（N）。
-static const float front_support_z = -22.0f;
-static const float rear_support_z = -31.0f;
-static float swing_ground_z[4]; // 摆动和落脚共用的 Z 基准（m），原地踏步在卸载结束时采集
+static const float front_support_z = -21.0f;
+static const float rear_support_z = -33.0f;
+static float swing_ground_z[4]; // 半周期开始时实测的 Z，供卸载、摆动和落脚使用（m）
 
 // 力控转向：摇杆指定机头朝向，IMU 测出还差多少度，再调整左右腿的步长。
 #define yaw_kp_m_per_deg  0.001f // 航向每差 1°，一侧步长加 1 mm，另一侧减 1 mm
 #define yaw_limit_m  0.005f      // 单侧最多调 5 mm，左右步长最多相差 10 mm
 static const float stick_deadband_deg = 3.0f; // 摇杆偏角在 ±3° 内，目标为起步朝向
+
+// [Codex 修改] 行走两相独立调参：刚度 N/m，阻尼 N·s/m；静态起立、保持和下蹲使用 foot_pd。
+#if LOAD_POSTURE_ACTIVE
+// 摆动相参数：提高抬脚时 Z 方向的跟踪刚度。
+static const PD walk_swing_pd = {
+    .Kp_x = 400.0f, .Kd_x = 8.0f,
+    .Kp_z = 1200.0f, .Kd_z = 16.0f, // 摆动腿提高 Z 跟踪刚度
+};
+// 支撑相参数：X 方向刚度可根据蹬地效果单独调整。
+static const PD walk_stance_pd = {
+    .Kp_x = 400.0f, .Kd_x = 8.0f,
+    .Kp_z = 1000.0f, .Kd_z = 16.0f,
+};
+#else
+// 正式悬空行走继续使用悬空 PD 参数。
+static const PD walk_swing_pd = foot_pd;
+static const PD walk_stance_pd = foot_pd;
+#endif
 
 GaitParam gait_param = {
     .Leg_State = {Swing, Stance, Swing, Stance}, // 腿的状态
@@ -49,19 +65,19 @@ GaitParam gait_param = {
     .Dire = Front,
     .stance_height = 0.20f, // 仅位控使用（m）
     .step_length = {step_length_m, step_length_m, step_length_m, step_length_m},
-    .step_height = loaded_step_test ? 0.020f : step_height_m, // 承重原地踏步的前腿步高 20 mm
+    .step_height = step_height_m,
     .step_height_down = 0,
     .std_step_length = step_length_m,
 
     .swing_percent = 0.99f, // 仅位控使用，力控按四脚过渡时间计算摆动时长。
-    // 承重原地踏步每半周期换载 0.2 s、摆动 0.3 s、恢复 0.2 s。
-    .term = loaded_step_test ? 1.4f : (LOAD_POSTURE_ACTIVE ? 1.6f : 1.2f),
+    // 承重行走每半周期换载 0.2 s、摆动 0.2 s、恢复 0.2 s。
+    .term = 1.2f,
     .t = 0,                // 当前时间
     .last_t = 0,           // 暂存上次的时间,用于支撑摆动腿切换
-    //摆动参数
-    .VMC_Swing_Walk = {foot_pd, foot_pd, foot_pd, foot_pd},
-    //支撑参数
-    .VMC_Stance_Walk = {foot_pd, foot_pd, foot_pd, foot_pd},
+    // [Codex 修改] 两相各有四腿独立参数，按右前、右后、左后、左前排列。
+    .VMC_Swing_Walk = {walk_swing_pd, walk_swing_pd, walk_swing_pd, walk_swing_pd},
+    // 支撑参数（按腿号排列）
+    .VMC_Stance_Walk = {walk_stance_pd, walk_stance_pd, walk_stance_pd, walk_stance_pd},
 
     // 旧位控 Yaw_Pos_Crol 使用，力控采用上方的步长修正参数。
     .VMC_Euler_Walk = {0.0035, 0.000005, 0.5},
@@ -211,78 +227,126 @@ void Yaw_Pos_Crol(Euler *Euler, GaitParam *gait_param, float Upper_Limit, float 
     }
 }
 */
-static void hold_walk_foot(GaitParam *params, uint8_t id, Point target, float vz, const PD *gains)
+// [Codex 修改] 支撑 X 轨迹跨越两个半周期，计划落脚后持续后蹬，直到下次起摆。
+typedef struct
+{
+    float start_x; // 支撑起点（m），正常前进时在行走中心前方
+    float end_x; // 支撑终点（m），正常前进时在行走中心后方
+    float start_t; // 周期内起点时间（s）
+    float duration; // 整段支撑运动时长（s），当前稳态为 1.0 s
+} StanceX;
+
+static StanceX stance_x[4];
+
+// 使用周期内时间求支撑腿 X 位置和速度（m、m/s），可跨越周期边界。
+static void stance_x_target(const StanceX *path, float t, float term, Point *target, Point *velocity)
+{
+    float elapsed = t - path->start_t;
+    if (elapsed < 0.0f) // 取余时间回到下一周期时，补上一个周期
+        elapsed += term;
+    // 整段支撑只做一次三次插值，两端速度为零，半周期换相不重起插值。
+    const float u = fminf(elapsed / path->duration, 1.0f);
+    const float dx = path->end_x - path->start_x;
+    target->x = path->start_x + dx * u * u * (3.0f - 2.0f * u);
+    velocity->x = dx * 6.0f * u * (1.0f - u) / path->duration; // 位置插值的时间导数
+}
+
+// [Codex 修改] 跟踪支撑或换载中的足端目标，使用完整 X/Z 目标速度；静止保持时传零速度。
+static void hold_walk_foot(GaitParam *params, uint8_t id, Point target, Point velocity, const PD *gains)
 {
     params->Leg_State[id] = Stance;
     Get_Now_Pos_Spd(id);
     leg[id].Foot_Target.p = target;
-    leg[id].Foot_Target.v = (Point){.z = vz};
+    leg[id].Foot_Target.v = velocity;
     Apply_Foot_Target_Force(&leg[id], gains);
 }
 
-//步态函数，原并联的支撑相，摆动相，贝塞尔曲线
+// [Codex 修改] 单腿步态：半周期内先换载、再摆动、最后恢复承重。
+// swing_pair 表示本半周期计划摆动的一组腿，实际摆动只发生在中间 200 ms。
 static void gait(uint8_t legid, GaitParam *gait_param, const Point start, bool swing_pair,
                  float phase_time, float half_cycle)
 {
     // 两个端点相对行走中心各偏半个步长，倒退时步长为负。
     const bool low = Is_Low_Posture();
-    const float center_x = low ? low_walk_center_x_m : (loaded_step_test ? stand_x_m : 0.0f);
     const float half_step = gait_param->step_length[legid] * 0.5f;
     const float ground_z = low ? Action_Param.squat_z[legid] : -Action_Param.stand_height[legid];
-    const float end_time = half_cycle - hold_s;
-    const float duration = end_time - hold_s;
-    const float end_x = center_x + (swing_pair ? half_step : -half_step);
+    const float end_time = half_cycle - hold_s; // 半周期内计划摆动结束时间（s）
+    const float duration = end_time - hold_s; // 摆动时长（s）
+    const float motion_time = phase_time - hold_s; // 摆动开始后的局部时间（s）
+    const float end_x = stand_x_m + (swing_pair ? half_step : -half_step);
+    const bool centering = gait_param->Walk_State == WalkCentering;
     const bool before = phase_time < hold_s;
-    const bool transferring = before || phase_time >= end_time;
-    const bool loaded_swing = LOAD_POSTURE_ACTIVE && swing_pair;
+    const bool transferring = before || phase_time >= end_time; // 半周期首尾换载阶段
     const bool front = legid == Leg_Front_Right || legid == Leg_Front_Left;
+    const bool unloading = LOAD_POSTURE_ACTIVE && swing_pair;
+    const float path_z = unloading ? swing_ground_z[legid] : ground_z;
     PD gains = swing_pair ? gait_param->VMC_Swing_Walk[legid] : gait_param->VMC_Stance_Walk[legid];
 
     // 首段从 0 增至 1，末段从 1 退至 0。使用本拍副本，前馈不带入下一相。
     const float u = transferring ? (before ? phase_time : half_cycle - phase_time) / hold_s : 1.0f;
     const float share = u * u * (3.0f - 2.0f * u);
+    if (swing_pair && transferring)
+    {
+        // [Codex 修改] 卸载时从支撑增益过渡到摆动增益，落脚后反向恢复，避免刚度突变。
+        const PD *stance = &gait_param->VMC_Stance_Walk[legid];
+        gains.Kp_x = stance->Kp_x + (gains.Kp_x - stance->Kp_x) * share;
+        gains.Kd_x = stance->Kd_x + (gains.Kd_x - stance->Kd_x) * share;
+        gains.Kp_z = stance->Kp_z + (gains.Kp_z - stance->Kp_z) * share;
+        gains.Kd_z = stance->Kd_z + (gains.Kd_z - stance->Kd_z) * share;
+    }
     if (LOAD_POSTURE_ACTIVE && !swing_pair)
     {
         gains.Feedforward_z = (front ? front_support_z : rear_support_z) * share;
     }
-    gait_param->feedforward_z[legid] = gains.Feedforward_z;
 
-    if (transferring)
+    gait_param->feedforward_z[legid] = gains.Feedforward_z;
+    if (!transferring && (swing_pair || centering))
     {
-        Point target = before ? start : (Point){end_x, 0.0f, ground_z};
-        float vz = 0.0f;
-        if (loaded_step_test && swing_pair && before)
-        {
-            // 保持站立目标，只降低本拍 Z 刚度，保留速度阻尼。
-            gains.Kp_z *= 1.0f - share;
-        }
-        else if (loaded_swing)
-        {
-            // 落脚后从摆动基准平滑恢复站立目标。连续行走仍按位置卸载。
-            const float dz = swing_ground_z[legid] - target.z;
-            target.z += dz * share;
-            vz = dz * 6.0f * u * (1.0f - u) / (before ? hold_s : -hold_s);
-        }
-        hold_walk_foot(gait_param, legid, target, vz, &gains);
+        // 摆动从上一段支撑的后端起步；收步仍沿用半周期初始目标。
+        // 贝塞尔曲线的局部 Z 向下，因此抬脚高度传负值。
+        const float start_x = centering ? start.x : stance_x[legid].end_x;
+        gait_param->Leg_State[legid] = swing_pair ? Swing : Stance;
+        float lift = low ? low_step_height_m : gait_param->step_height;
+        if (!low && !front)
+            lift = rear_step_height_m;
+        Bezier(legid, start_x, unloading ? path_z : start.z, end_x, path_z,
+               swing_pair ? -lift : gait_param->step_height_down, 0, path_z, duration, motion_time, &gains);
         return;
     }
 
-    // 卸载期间腿状态为 Stance。起摆首拍以实测 Z 为起点，目标速度为零。
-    const bool first_swing_tick = loaded_step_test && swing_pair && gait_param->Leg_State[legid] == Stance;
-    if (first_swing_tick)
+    Point target;
+    Point velocity = {0};
+    if (transferring)
     {
-        Get_Now_Pos_Spd(legid);
-        swing_ground_z[legid] = leg[legid].Foot.p.z;
+        target = before ? start : (Point){end_x, 0.0f, ground_z};
+        if (unloading)
+        {
+            // 先释放站立静差，计划落脚后反向恢复；目标速度取同一插值的导数。
+            const float dz = path_z - target.z;
+            target.z += dz * share;
+            velocity.z = dz * 6.0f * u * (1.0f - u) / (before ? hold_s : -hold_s);
+        }
     }
-    gait_param->Leg_State[legid] = swing_pair ? Swing : Stance;
-    const float motion_time = first_swing_tick ? 0.0f : phase_time - hold_s;
-    const float path_z = loaded_swing ? swing_ground_z[legid] : ground_z;
-    // 贝塞尔局部 Z 向下，抬脚传负偏移，下压传正偏移。
-    float lift = low ? low_step_height_m : gait_param->step_height;
-    if (loaded_step_test && !low && !front)
-        lift = rear_step_height_m;
-    Bezier(legid, start.x, loaded_swing ? path_z : start.z, end_x, path_z,
-           swing_pair ? -lift : gait_param->step_height_down, 0, path_z, duration, motion_time, &gains);
+    else
+    {
+        // 支撑腿 Z 仍跟踪原曲线，X 由整段支撑轨迹接管。
+        target = bezier_trajectory(legid, start.x, start.z, end_x, path_z,
+                                   gait_param->step_height_down, 0, path_z,
+                                   duration, motion_time, &velocity);
+    }
+    if (!centering)
+    {
+        // 只在摆动结束后的首拍重建支撑曲线，起摆前保留上一段轨迹。
+        if (swing_pair && !before && gait_param->Leg_State[legid] == Swing)
+        {
+            // 计划落脚时确定下一次支撑的前后端点，途中不随换相或航向修正跳变。
+            stance_x[legid] = (StanceX){end_x, stand_x_m - half_step,
+                                       gait_param->t - phase_time + end_time,
+                                       gait_param->term - duration};
+        }
+        stance_x_target(&stance_x[legid], gait_param->t, gait_param->term, &target, &velocity);
+    }
+    hold_walk_foot(gait_param, legid, target, velocity, &gains);
 }
 
 static float tick_start = 0; // 行走计时起点（s），跨周期等待回中时暂停推进步态。
@@ -341,16 +405,6 @@ void Walk_Away(GaitParam *gait_param, action_param *Action_Param, Euler *Euler_A
     SetDogChangeAble(DISABLE);
     // 完整步态周期结束时，取余后的时间从周期末回到接近 0，因此 t 小于 last_t。
     const bool cycle_ended = gait_param->t < gait_param->last_t;
-    const float half_cycle = 0.5f * gait_param->term;
-    const bool half_ended = cycle_ended || (gait_param->last_t < half_cycle && gait_param->t >= half_cycle);
-    // 原地踏步计满两周期。主动停步只等当前半步落脚。
-    if (loaded_step_test && (t >= 2.0f * gait_param->term || (half_ended && gait_param->Walk_State == Stop)))
-    {
-        gait_param->Walk_State = Stop;
-        ChangeDogState(Keep);
-        SetDogChangeAble(ENABLE);
-        return;
-    }
     // 若此时摇杆回中还不足 150 ms，保持四脚落地，等待确认后再决定是否起步。
     const bool waiting = cycle_ended && gait_param->Walk_State == WalkCenterPending;
     if (cycle_ended && gait_param->Walk_State == Stop)
@@ -359,7 +413,7 @@ void Walk_Away(GaitParam *gait_param, action_param *Action_Param, Euler *Euler_A
     {
         // 等待回中确认和停止时保持四脚的周期末目标。
         for (uint8_t i = 0; i < 4; ++i)
-            hold_walk_foot(gait_param, i, leg[i].Foot_Target.p, 0.0f, &gait_param->VMC_Stance_Walk[i]);
+            hold_walk_foot(gait_param, i, leg[i].Foot_Target.p, (Point){0}, &gait_param->VMC_Stance_Walk[i]);
         if (waiting)
         {
             // 承重时冻结计时，重新推杆后保留完整的起步保持时间。
@@ -373,6 +427,7 @@ void Walk_Away(GaitParam *gait_param, action_param *Action_Param, Euler *Euler_A
         }
         return;
     }
+    const float half_cycle = 0.5f * gait_param->term;
     if (cycle_ended && gait_param->Walk_State == WalkCenterRequested)
     {
         // 临近周期末才回中时，150 ms 确认可能跨周期。确认后从头计满收步半周期。
@@ -388,27 +443,29 @@ void Walk_Away(GaitParam *gait_param, action_param *Action_Param, Euler *Euler_A
         return;
     }
     const bool first_pair_swings = gait_param->t < half_cycle;
-    // 起步或两组对角腿交换摆动时才更新步长。
-    if (gait_param->Walk_State == First || half_ended)
+    const bool last_first_pair_swung = gait_param->last_t < half_cycle;
+    // ③ 起步或两组对角腿交换摆动时才更新步长，承重每 0.6 s 更新一次。
+    const bool starting = gait_param->Walk_State == First;
+    if (starting || first_pair_swings != last_first_pair_swung)
     {
-        if (gait_param->Walk_State == First)
+        if (starting)
             gait_param->Walk_State = Later;
 
-        const float length = Is_Low_Posture() ? low_step_length_m : gait_param->std_step_length;
-        // 原地踏步和收步都不加航向修正，四脚目标保持在行走中心。
-        const bool zero_step = loaded_step_test || centering;
+        const float length = gait_param->std_step_length;
+        // 前进步长为正，倒退为负。只有正常行走（Later）才转向，收步时不再加修正量。
         const float step = gait_param->Dire == Back ? -length : length;
-        const float correction = !zero_step && gait_param->Walk_State == Later
-                                     ? walk_yaw_correction(Euler_Angle) : 0.0f;
+        const float correction = length != 0.0f && gait_param->Walk_State == Later ? walk_yaw_correction(Euler_Angle) : 0.0f;
         for (uint8_t i = 0; i < 4; ++i)
         {
-            // 承重时沿用上一拍目标，连续行走另存换相时的实测高度。
+            // 承重时沿用上一拍目标，另存实测高度，避免换相瞬间清掉支撑力。
             Get_Now_Pos_Spd(i);
             Action_Param->Init_Pos[i] = (LOAD_POSTURE_ACTIVE || centering) ? leg[i].Foot_Target.p : leg[i].Foot.p;
-            if (LOAD_POSTURE_ACTIVE && !loaded_step_test)
+            if (LOAD_POSTURE_ACTIVE)
                 swing_ground_z[i] = leg[i].Foot.p.z;
-            if (zero_step)
+            if (centering)
             {
+                // 沿用周期末目标。0、2 腿从行进方向后侧抬回，1、3 腿支撑回中。
+                // 步长归零后，两组都回到当前姿态的行走中心。
                 gait_param->step_length[i] = 0.0f;
                 continue;
             }
@@ -417,6 +474,14 @@ void Walk_Away(GaitParam *gait_param, action_param *Action_Param, Euler *Euler_A
             // 倒退时同样加减：右腿 -57 mm、左腿 -63 mm，右腿少退，机头仍向左转。
             const bool right = i == Leg_Front_Right || i == Leg_Rear_Right;
             gait_param->step_length[i] = step + (right ? correction : -correction);
+            if (starting)
+            {
+                // [Codex 修改] 起步时四脚从当前目标出发，分别在 0.2/0.8 s 后到达首次起摆的后端。
+                const bool first_pair = i == Leg_Front_Right || i == Leg_Rear_Left;
+                stance_x[i] = (StanceX){Action_Param->Init_Pos[i].x,
+                                       stand_x_m - 0.5f * gait_param->step_length[i], 0.0f,
+                                       hold_s + (first_pair ? 0.0f : half_cycle)};
+            }
         }
     }
 

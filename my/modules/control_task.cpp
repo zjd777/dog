@@ -17,6 +17,7 @@
 #include "imu.h"
 #include "fsm.h"                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              
 #include "walk.h"
+#include <math.h>
 /**
  * @brief 1ms的回调函数
  * @return void
@@ -100,7 +101,6 @@ static void update_remote_state()
     static bool saw_hold = false;
     static uint8_t last_posture; // 超时后只响应新拨入的 SWA 姿态，避免自动重试。
     static uint32_t last_stick_tick;
-    static bool step_ready = false;
 
     const uint8_t input = remote_input;
     const bool hold = (input & RemoteHold) != 0U;
@@ -121,7 +121,6 @@ static void update_remote_state()
         }
         armed = false;
         saw_hold = false;
-        step_ready = false;
         return;
     }
 
@@ -149,11 +148,8 @@ static void update_remote_state()
 
     const bool change_posture = posture_selected && low_requested != Is_Low_Posture();
     const dire_state direction = (input & RemoteBackward) != 0U ? Back : Front;
-    // 只接受直立 Keep 中回中后的首次前推，起立期间或踏步结束时一直推杆不会触发。
-    const bool walk_requested = loaded_step_test ? (step_ready && (input & RemoteForward))
-                                                 : ((!STAND_LOAD_TEST || allow_loaded_walk) && stick_moved);
-    step_ready = loaded_step_test && GetNowDogState() == Keep && !Is_Low_Posture() &&
-                 allow_walk && (input & RemoteNormalPosture) && !posture_timed_out && !stick_moved;
+    // 承重只开放直立行走，避免下蹲时触发低姿态步长。
+    const bool walk_requested = stick_moved && (!STAND_LOAD_TEST || (allow_loaded_walk && !Is_Low_Posture()));
     switch (GetNowDogState())
     {
     case Keep:
@@ -174,8 +170,7 @@ static void update_remote_state()
         if (hold || !posture_selected || change_posture ||
             (stick_moved && direction != gait_param.Dire))
             Request_Walk_Stop();
-        // 承重原地踏步由步态计时结束，松杆不追加收步。
-        else if (!loaded_step_test && gait_param.Walk_State != WalkCenterRequested)
+        else if (gait_param.Walk_State != WalkCenterRequested)
         {
             if (stick_moved)
                 gait_param.Walk_State = Later;
@@ -263,8 +258,57 @@ void control_task()
         remote_input = read_remote_input();         //读取状态参数，并更新到全局变量，在tim3的定时器里去使用
 }
 
-//读取行走的信息的
-// 只保留最近一次承重踏步，调试器可直接导出 step_log。腿按腿号、电机按通信 ID 排列。
+// [Codex 修改] 仅观测：反馈力矩反算的足端等效外力，机身 X 向前、Z 向上，单位 N。
+// 静止承重时接近地面反力；摆动时还包含重力、惯性和摩擦影响。
+struct FootForceObservation
+{
+    float fx_n[4], fz_n[4]; // 按腿号排列，承重时 fz_n 为正
+    float sum_fz_n; // 四腿机身 Z 方向估算反力之和（N）
+    uint32_t valid_mask; // 第 i 位为 1 表示该腿可反算，15 表示四腿有效
+    uint32_t tick_ms; // 最近一次更新的主控时间（ms），故障退出后保留末次记录
+    uint32_t contact_mask; // 第 i 位为 1 表示候选触地；计划摆动时清零，仅观测
+};
+volatile FootForceObservation foot_force_observation;
+
+// [Codex 修改] 借鉴参考工程的触地迟滞阈值（N），待实测观测结果后再调整。
+static constexpr float contact_on_n = 5.0f;
+static constexpr float contact_off_n = 2.0f;
+
+// 已在正式控制入口检查电机反馈；这里使用本拍读取的关节角和输出轴力矩。
+static void observe_foot_forces(uint32_t now, const float measured_nm[MOTOR_COUNT],
+                                uint32_t swing_mask, bool reset_contacts)
+{
+    uint32_t valid_mask = 0;
+    uint32_t contact_mask = reset_contacts ? 0U : foot_force_observation.contact_mask;
+    float sum_fz = 0.0f;
+    for (uint8_t i = 0; i < 4; ++i)
+    {
+        const uint32_t bit = 1U << i;
+        const Order torque = {measured_nm[2 * i], measured_nm[2 * i + 1]};
+        Point estimate = {NAN, 0.0f, NAN};
+        const bool valid = Estimate_Foot_Reaction(&leg[i], &torque, &estimate);
+        if (valid)
+        {
+            valid_mask |= bit;
+            sum_fz += estimate.z;
+        }
+        // [Codex 修改] 摆动相及无效估算不标记触地；原始反力保留。
+        // 支撑时 Fz > 5 N 置位，Fz < 2 N 清位，中间范围保持上次状态。
+        if (!valid || (swing_mask & bit) || estimate.z < contact_off_n)
+            contact_mask &= ~bit;
+        else if (estimate.z > contact_on_n)
+            contact_mask |= bit;
+        foot_force_observation.fx_n[i] = estimate.x;
+        foot_force_observation.fz_n[i] = estimate.z;
+    }
+    // 任一腿不可反算时，总承重也无效，避免把无效值当作离地。
+    foot_force_observation.sum_fz_n = valid_mask == 0x0FU ? sum_fz : NAN;
+    foot_force_observation.valid_mask = valid_mask;
+    foot_force_observation.contact_mask = contact_mask;
+    foot_force_observation.tick_ms = now;
+}
+
+// 只保留最近一次承重行走，调试器可直接导出 step_log。腿按腿号、电机按通信 ID 排列。
 struct StepSample
 {
     uint32_t time_ms;
@@ -275,9 +319,13 @@ struct StepSample
     float target_nm[MOTOR_COUNT], measured_nm[MOTOR_COUNT]; // 输出轴力矩
     float target_x_m[4], actual_x_m[4], force_x_n[4];
     float actual_vx[4], actual_vz[4]; // 足端相对髋轴的速度（m/s）
+    // [Codex 修改] 追加足端力和触地观测，保留旧字段顺序；每条记录现为 268 字节。
+    float estimated_fx_n[4], estimated_fz_n[4], estimated_sum_fz_n;
+    uint32_t estimated_force_valid_mask;
+    uint32_t contact_mask;
 };
 
-static constexpr uint32_t step_log_capacity = 300; // 10 ms 一条，可覆盖两周期 2.8 s
+static constexpr uint32_t step_log_capacity = 300; // 10 ms 一条，记录前约 3 s
 struct StepLog
 {
     uint32_t count;
@@ -285,11 +333,14 @@ struct StepLog
 };
 volatile StepLog step_log;
 
-static void record_step(bool entering)
+// [Codex 修改] Keep/Walk 中约每 10 ms 观测；承重 Walk 前 300 条同时写入日志。
+static void observe_and_record_step(DOG_State before, DOG_State after)
 {
     static uint32_t start_ms;
     const uint32_t now = HAL_GetTick();
-    if (entering)
+    const bool walking = after == Walk;
+    const bool reset_contacts = before != Walk && before != Keep; // 新进入观测状态时清除旧触地标记
+    if (LOAD_POSTURE_ACTIVE && walking && before != Walk)
     {
         start_ms = now;
         step_log.count = 0;
@@ -298,18 +349,29 @@ static void record_step(bool entering)
     // 按起点安排采样，避免约 3 ms 的控制节拍把每次间隔都推迟到 12 ms。
     const uint32_t elapsed = now - start_ms;
     const uint32_t index = step_log.count;
-    if (index >= step_log_capacity || elapsed < index * 10U)
+    const bool record = LOAD_POSTURE_ACTIVE && walking && index < step_log_capacity && elapsed >= index * 10U;
+    // Keep 中及日志写满后仍更新 Watch；行走记录与反算力共用同一拍反馈力矩。
+    if (!record && !reset_contacts && now - foot_force_observation.tick_ms < 10U)
+        return;
+    float measured_nm[MOTOR_COUNT];
+    for (uint8_t id = 0; id < MOTOR_COUNT; ++id)
+        measured_nm[id] = motor[id].measure.T;
+    uint32_t swing_mask = 0;
+    // Keep 没有摆动腿，避免沿用上次行走的腿相位。
+    if (walking)
+        for (uint8_t i = 0; i < 4; ++i)
+            if (gait_param.Leg_State[i] == Swing)
+                swing_mask |= 1U << i;
+    observe_foot_forces(now, measured_nm, swing_mask, reset_contacts);
+    if (!record)
         return;
 
     volatile StepSample &sample = step_log.samples[index];
     sample.time_ms = elapsed;
     sample.pitch_deg = Euler_Angle.Pitch;
     sample.roll_deg = Euler_Angle.Roll;
-    uint32_t swing_mask = 0;
     for (uint8_t i = 0; i < 4; ++i)
     {
-        if (gait_param.Leg_State[i] == Swing)
-            swing_mask |= 1U << i;
         sample.target_z_m[i] = leg[i].Foot_Target.p.z;
         sample.actual_z_m[i] = leg[i].Foot.p.z;
         sample.force_z_n[i] = leg[i].VMC_Output_Force.z;
@@ -319,12 +381,17 @@ static void record_step(bool entering)
         sample.force_x_n[i] = leg[i].VMC_Output_Force.x;
         sample.actual_vx[i] = leg[i].Foot.v.x;
         sample.actual_vz[i] = leg[i].Foot.v.z;
+        sample.estimated_fx_n[i] = foot_force_observation.fx_n[i];
+        sample.estimated_fz_n[i] = foot_force_observation.fz_n[i];
     }
     sample.swing_mask = swing_mask;
+    sample.estimated_sum_fz_n = foot_force_observation.sum_fz_n;
+    sample.estimated_force_valid_mask = foot_force_observation.valid_mask;
+    sample.contact_mask = foot_force_observation.contact_mask;
     for (uint8_t id = 0; id < MOTOR_COUNT; ++id)
     {
         sample.target_nm[id] = motor[id].target.T;
-        sample.measured_nm[id] = motor[id].measure.T;
+        sample.measured_nm[id] = measured_nm[id];
     }
     step_log.count = index + 1U; // 整条写完才计入有效记录
 }
@@ -366,9 +433,9 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)
         // 正式模式每 3 ms 完成一轮，Start 没有动作输出。
         if (after != Start)
             control_output_commit(true);
-        // 急停和反馈故障沿用上方的退出路径，复位状态机不会清除记录。
-        if (loaded_step_test && after == Walk && !torque_fault_latched)
-            record_step(before != Walk);
+        // [Codex 修改] 控制计算完成后观测和记录；急停及故障沿用上方退出路径，保留末次数据。
+        if ((after == Keep || after == Walk) && !torque_fault_latched)
+            observe_and_record_step(before, after);
     }
     else if (htim->Instance == TIM7)
     {

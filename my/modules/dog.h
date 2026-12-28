@@ -203,6 +203,8 @@ void Set_Motor_Target_Pos(LEG *leg);
 void Get_Now_Pos_Spd(uint8_t legid);
 
 void VMC_Jacobi_Matrix(LEG *leg, Param *param, Point *VMC_Output, Order *Motor_Torque);
+// [Codex 修改] 由输出轴反馈力矩反算机身坐标系足端等效反力（N），奇异位形返回 false。
+bool Estimate_Foot_Reaction(const LEG *leg, const Order *measured_torque, Point *estimate);
 void PD_Control(PD *Param, Point *Target_Pos, Point *Now_Pos, Point *VMC_Output);
 
 Point line_Generator(uint8_t legid, float start_x, float start_z, float end_x, float end_z, float T, float t);

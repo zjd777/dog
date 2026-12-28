@@ -37,24 +37,15 @@ action_param Action_Param = {
     .keep_type = 0,
 
     // Stand状态参数
-#if LOAD_POSTURE_ACTIVE
-    // 承重直立期望四腿均为 280 mm，预留 27 mm 静差。
+    //加上下坠的，最终保持高度在270左右
     .stand_height = {0.307f, 0.307f, 0.307f, 0.307f},
-#else
-    .stand_height = {0.30f, 0.30f, 0.30f, 0.30f},
-#endif
     .stand_tm = 4.0f, // 起立时间（s）
     .VMC_Swing_Stand = {foot_pd, foot_pd, foot_pd, foot_pd},
     .Posctrl_stand = {0},
 
     // Squat状态参数;
-    .squat_x = {-0.03f, -0.03f, -0.03f, -0.03f},
-#if LOAD_POSTURE_ACTIVE
-    // 足端后移 30 mm 后，按前 170、后 200 mm 的期望高度分别补偿 25、22 mm，Z 向上为正。
+    .squat_x = {stand_x_m, stand_x_m, stand_x_m, stand_x_m},
     .squat_z = {-0.195f, -0.222f, -0.222f, -0.195f},
-#else
-    .squat_z = {-0.15f, -0.15f, -0.15f, -0.15f},
-#endif
     .squat_tm = 2.5f, // 下蹲时间（s）
     .VMC_Swing_Squat = {foot_pd, foot_pd, foot_pd, foot_pd},
     .Posctrl_Squat = {.kp = 0.1f, .kw = 2.0f},
