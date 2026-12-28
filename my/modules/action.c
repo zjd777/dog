@@ -44,7 +44,7 @@ action_param Action_Param = {
     .Posctrl_stand = {0},
 
     // Squat状态参数;
-    .squat_x = {stand_x_m, stand_x_m, stand_x_m, stand_x_m},
+    .squat_x = {squat_x_m, squat_x_m, squat_x_m, squat_x_m},
     .squat_z = {-0.195f, -0.222f, -0.222f, -0.195f},
     .squat_tm = 2.5f, // 下蹲时间（s）
     .VMC_Swing_Squat = {foot_pd, foot_pd, foot_pd, foot_pd},
@@ -316,8 +316,18 @@ bool Abs_Diff_Judge(float a, float b, float Max_Diff)
     return state;
 }
 
+// [Codex 修改] Watch 查看最近一次到位检查，位 0~3 为各腿 X 超差，位 4~7 为 Z 超差。
+volatile uint8_t keep_error_mask;
+
 bool Judge_Keep_State(void)
 {
+    // [Codex 修改] 仅承重行走回到 Keep 后再起步时放宽误差，首次起步和姿态验收不变。
+    const bool restart = LOAD_POSTURE_ACTIVE && GetNowDogState() == Keep && GetLastDogState() == Walk;
+    // 再起步先把坐标转成 mm 再求差，避免 -30 mm 和 -65 mm 用米相减时略小于 35 mm。
+    const float scale = restart ? 1000.0f : 1.0f;
+    const float x_limit = restart ? 35.0f : Action_Param.Max_Diff;
+    const float z_limit = restart ? 20.0f : (LOAD_POSTURE_ACTIVE ? 0.015f : Action_Param.Max_Diff);
+    uint8_t errors = 0U;
     for (uint8_t i = 0; i < 4; ++i)
     {
         const Point target = leg[i].Foot_Target.p;
@@ -329,11 +339,13 @@ bool Judge_Keep_State(void)
             expected_z = low_posture ? (front ? -0.170f : -0.200f)
                                      : -0.280f;
         }
-        if (!Abs_Diff_Judge(leg[i].Foot.p.x, target.x, Action_Param.Max_Diff) ||
-            !Abs_Diff_Judge(leg[i].Foot.p.z, expected_z, LOAD_POSTURE_ACTIVE ? 0.015f : Action_Param.Max_Diff))
-            return false;
+        if (!Abs_Diff_Judge(leg[i].Foot.p.x * scale, target.x * scale, x_limit))
+            errors |= 1U << i;
+        if (!Abs_Diff_Judge(leg[i].Foot.p.z * scale, expected_z * scale, z_limit))
+            errors |= 1U << (i + 4U);
     }
-    return true;
+    keep_error_mask = errors;
+    return errors == 0U;
 }
 
 ////void Cross_Leg(uint8_t legid, float up, float s, float down, float t) // 跨腿

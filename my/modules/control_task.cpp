@@ -148,8 +148,8 @@ static void update_remote_state()
 
     const bool change_posture = posture_selected && low_requested != Is_Low_Posture();
     const dire_state direction = (input & RemoteBackward) != 0U ? Back : Front;
-    // 承重只开放直立行走，避免下蹲时触发低姿态步长。
-    const bool walk_requested = stick_moved && (!STAND_LOAD_TEST || (allow_loaded_walk && !Is_Low_Posture()));
+    // [Codex 修改] 直立和下蹲都允许在姿态到位后起步，行走中切换姿态仍先停步。
+    const bool walk_requested = stick_moved && (!STAND_LOAD_TEST || allow_loaded_walk);
     switch (GetNowDogState())
     {
     case Keep:
@@ -170,13 +170,11 @@ static void update_remote_state()
         if (hold || !posture_selected || change_posture ||
             (stick_moved && direction != gait_param.Dire))
             Request_Walk_Stop();
-        else if (gait_param.Walk_State != WalkCenterRequested)
-        {
-            if (stick_moved)
-                gait_param.Walk_State = Later;
-            else
-                gait_param.Walk_State = now - last_stick_tick >= 150U ? WalkCenterRequested : WalkCenterPending;
-        }
+        // [Codex 修改] 尚未开始收脚时，同向推杆可撤销回中请求，沿用当前步态相位。
+        else if (stick_moved)
+            gait_param.Walk_State = Later;
+        else
+            gait_param.Walk_State = now - last_stick_tick >= 150U ? WalkCenterRequested : WalkCenterPending;
         break;
     default:
         break;

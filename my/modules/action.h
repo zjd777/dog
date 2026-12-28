@@ -31,11 +31,13 @@ static const float suspended_kd_z = 12.0f;
 // 仅正式承重组允许使用较高限幅。遥控测试始终按悬空处理。
 #define LOAD_POSTURE_ACTIVE (STAND_LOAD_TEST && !SINGLE_LEG_REMOTE_TEST && !FOUR_LEG_REMOTE_TEST)
 
-// 仅正式承重组启用直立行走，设为 false 可只测静态姿态。
+// [Codex 修改] 正式承重组允许直立和下蹲行走，设为 false 可只测静态姿态。
 static const bool allow_loaded_walk = LOAD_POSTURE_ACTIVE;
 
-// 悬空与承重共用足端 X 中心，起立、下蹲、行走均在髋轴后方 65 mm。
+// [Codex 修改] 足端 X 相对髋轴，单位 m，负值朝机尾。悬空测试沿用直立中心。
 static const float stand_x_m = -0.065f;
+// [Codex 修改] 承重下蹲与低姿态行走共用中心，给前腿髋关节留出抬脚余量。
+static const float squat_x_m = LOAD_POSTURE_ACTIVE ? -0.030f : stand_x_m;
 
 #ifndef __cplusplus
 // [Codex 修改] 正式起立、保持和下蹲共用足端 PD；承重行走在 walk.c 单独配置。刚度 N/m，阻尼 N·s/m。
