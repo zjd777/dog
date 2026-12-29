@@ -46,14 +46,34 @@ static const float low_unload_s = 0.120f;
 static const float low_recover_s = 0.160f;
 static const float stop_hold_s = 0.20f; // 停步保持沿用原时长，不随卸载缩短
 // 已有 PD 静差承担四脚站立载荷，只补对角支撑时增加的部分（N）。
-static const float front_support_z = -21.0f;
-static const float rear_support_z = -33.0f;
+static const float front_support_z = -29.0f;
+static const float rear_support_z = -30.0f;
 static float swing_ground_z[4]; // 半周期开始时实测的 Z，供卸载、摆动和落脚使用（m）
+
+// [Codex 修改] 直立承重前进默认 Crawl。可在 Keep 时通过 Watch 将 forward_gait 切回 Trot。
+volatile Gait forward_gait = Crawl;
+static bool crawl_active;
+static const float crawl_slot_s = 0.600f; // 每条腿占一个时段，一轮 2.4 s
+static const float crawl_transfer_s = 0.120f; // 卸载和恢复各 120 ms
+// [Codex 修改] Crawl 相对卸载前实测脚高起摆，右前单独抬高到 40 mm，其余三腿保持 35 mm。
+static const float crawl_step_height_m = 0.035f;
+static const float crawl_rf_step_height_m = 0.040f;
+// [Codex 修改] Crawl 前脚先抬 40 ms、前摆 240 ms、最后 80 ms 只落脚。
+static const float crawl_front_land_s = 0.080f;
+// [Codex 修改] 右前首摆实测少走 67.5 - 55.9 = 11.6 mm。设为 0 可撤销补偿。
+static const float crawl_rf_extra_m = 0.0116f;
+static const float crawl_weight_n = 10.0f * 9.81f;
+static const float crawl_hip_span_m = 0.43874f;
+static const float crawl_track_m = 0.326f;
+// 四髋中心为原点，前、左为正。前后位置暂按站姿脚印中心估算。
+static const float crawl_com_x_m = -0.065f;
+// [Codex 修改] 按右偏 6 mm 试分载，尚未称重标定。设为 0 恢复左右等分。
+static const float crawl_com_y_m = -0.0136f;
 
 // 力控转向：摇杆指定机头朝向，IMU 测出还差多少度，再调整左右腿的步长。
 // [Codex 修改] 120 mm 步长的航向纠偏试验值，换腿时更新。
-#define yaw_kp_m_per_deg  0.002f // 每度单侧修正 2 mm
-#define yaw_limit_m  0.015f      // 单侧最多 15 mm，左右步长最多相差 30 mm
+#define yaw_kp_m_per_deg  0.004f // 每度单侧修正 4 mm
+#define yaw_limit_m  0.020f      // 单侧最多 20 mm，左右步长最多相差 40 mm
 static const float stick_deadband_deg = 3.0f; // 摇杆偏角在 ±3° 内，目标为起步朝向
 
 // [Codex 修改] 行走两相独立调参：刚度 N/m，阻尼 N·s/m；静态起立、保持和下蹲使用 foot_pd。
@@ -61,12 +81,12 @@ static const float stick_deadband_deg = 3.0f; // 摇杆偏角在 ±3° 内，目
 // 摆动相参数：提高抬脚时 Z 方向的跟踪刚度。
 static const PD walk_swing_pd = {
     .Kp_x = 750.0f, .Kd_x = 7.0f,
-    .Kp_z = 1200.0f, .Kd_z = 16.0f, // 摆动腿提高 Z 跟踪刚度
+    .Kp_z = 1300.0f, .Kd_z = 16.0f, // 摆动腿提高 Z 跟踪刚度
 };
 // 支撑相参数：X 方向刚度可根据蹬地效果单独调整。
 static const PD walk_stance_pd = {
     .Kp_x = 750.0f, .Kd_x = 7.0f,
-    .Kp_z = 1000.0f, .Kd_z = 16.0f,
+    .Kp_z = 1100.0f, .Kd_z = 16.0f,
 };
 #else
 // 正式悬空行走继续使用悬空 PD 参数。
@@ -278,6 +298,28 @@ static void walk_x_target(const WalkX *path, float t, Point *target, Point *velo
     velocity->x = cruise * u * u * (3.0f - 2.0f * u);
 }
 
+// [Codex 修改] 两种直立步态共用。Z 走完整摆动，X 留出垂直起落时间。
+static void upright_swing(uint8_t id, float x0, float x1, float z, float lift, float duration, float t,
+                          float land_s)
+{
+    const WalkX swing_x = {x0, x1, lift_only_s, duration - lift_only_s - land_s};
+    foot *target = &leg[id].Foot_Target;
+    target->p = bezier_trajectory(id, x0, z, x1, z, -lift, 0, z, duration, t, &target->v);
+    walk_x_target(&swing_x, t, &target->p, &target->v);
+}
+
+// [Codex 修改] 换载只混合本拍增益，不改变两相参数表。
+static PD transfer_gains(const GaitParam *params, uint8_t id, float share)
+{
+    PD gains = params->VMC_Swing_Walk[id];
+    const PD *stance = &params->VMC_Stance_Walk[id];
+    gains.Kp_x = stance->Kp_x + (gains.Kp_x - stance->Kp_x) * share;
+    gains.Kd_x = stance->Kd_x + (gains.Kd_x - stance->Kd_x) * share;
+    gains.Kp_z = stance->Kp_z + (gains.Kp_z - stance->Kp_z) * share;
+    gains.Kd_z = stance->Kd_z + (gains.Kd_z - stance->Kd_z) * share;
+    return gains;
+}
+
 // [Codex 修改] 跟踪支撑或换载中的足端目标，使用完整 X/Z 目标速度；静止保持时传零速度。
 static void hold_walk_foot(GaitParam *params, uint8_t id, Point target, Point velocity, const PD *gains)
 {
@@ -314,14 +356,7 @@ static void gait(uint8_t legid, GaitParam *gait_param, const Point start, bool s
     const float u = transferring ? (before ? phase_time / unload_s : (half_cycle - phase_time) / recover_s) : 1.0f;
     const float share = u * u * (3.0f - 2.0f * u);
     if (swing_pair && transferring)
-    {
-        // [Codex 修改] 卸载时从支撑增益过渡到摆动增益，落脚后反向恢复，避免刚度突变。
-        const PD *stance = &gait_param->VMC_Stance_Walk[legid];
-        gains.Kp_x = stance->Kp_x + (gains.Kp_x - stance->Kp_x) * share;
-        gains.Kd_x = stance->Kd_x + (gains.Kd_x - stance->Kd_x) * share;
-        gains.Kp_z = stance->Kp_z + (gains.Kp_z - stance->Kp_z) * share;
-        gains.Kd_z = stance->Kd_z + (gains.Kd_z - stance->Kd_z) * share;
-    }
+        gains = transfer_gains(gait_param, legid, share);
     if (LOAD_POSTURE_ACTIVE && !swing_pair)
     {
         gains.Feedforward_z = (front ? front_support_z : rear_support_z) * share;
@@ -339,14 +374,9 @@ static void gait(uint8_t legid, GaitParam *gait_param, const Point start, bool s
             lift = LOAD_POSTURE_ACTIVE ? low_step_height_m : 0.005f; // 悬空仍抬 5 mm
         if (unloading && !low && !centering)
         {
-            // [Codex 修改] 直立承重行走跟随机身。Z 走完整摆动，X 只走中间 270 ms。
-            const WalkX swing_x = {start_x, end_x, lift_only_s, duration - lift_only_s - land_only_s};
-            LEG *l = &leg[legid];
             Get_Now_Pos_Spd(legid);
-            l->Foot_Target.p = bezier_trajectory(legid, start_x, path_z, end_x, path_z,
-                                                  -lift, 0, path_z, duration, motion_time, &l->Foot_Target.v);
-            walk_x_target(&swing_x, motion_time, &l->Foot_Target.p, &l->Foot_Target.v);
-            Apply_Foot_Target_Force(l, &gains);
+            upright_swing(legid, start_x, end_x, path_z, lift, duration, motion_time, land_only_s);
+            Apply_Foot_Target_Force(&leg[legid], &gains);
             return;
         }
         Bezier(legid, start_x, unloading ? path_z : start.z, end_x, path_z,
@@ -395,7 +425,311 @@ static void gait(uint8_t legid, GaitParam *gait_param, const Point start, bool s
 }
 
 static float tick_start = 0; // 行走计时起点（s），跨周期等待回中时暂停推进步态。
-static bool yaw_reference_ready; // 本次行走是否已经记下起步朝向
+
+// [Codex 修改] Crawl：同侧后腿先迈、前腿再迈，左右交替。每次只释放一脚。
+static const LegId crawl_order[] = {Leg_Rear_Right, Leg_Front_Right, Leg_Rear_Left, Leg_Front_Left};
+static float walk_yaw_correction(Euler *euler);
+static struct
+{
+    uint8_t slot;       // crawl_order 下标
+    uint8_t lead_in;    // 剩余排脚次数，齐脚起步 2 次，Trot 错脚时 4 次
+    float slot_start_s;
+    float start_x[4];   // 本时段四脚保持目标，髋系 m
+    float ground_z;     // 本次起摆前的实测 Z
+    float contact_since_s; // 前脚连续受阻的起始时间，负值表示未开始
+    float blocked_height;  // 确认受阻时，规划脚高距原落点的余量（m）
+    float yaw_delta;      // 本时段锁定的单侧步长修正（m），正值右侧多走
+    float right_ratio;    // 相对标称步长的单侧增量，左侧取反
+    float rf_extra;       // 本次右前实际增加的行程，下一时段平滑收回（m）
+    float landing_x;    // 本次落脚点
+    float before, during, after; // 卸载、摆动、恢复时机身计划前移量（m）
+    float align;        // 从 Trot 错脚起步时，第二侧两脚之间每段的移重量（m）
+    bool staggered;
+    bool paused;        // 已到四脚换载边界，等待回中确认或继续
+} crawl;
+
+// [Codex 修改] 同侧共用航向修正比例，右前的额外行程在 crawl_targets 单独处理。
+static float crawl_travel(uint8_t id, float distance)
+{
+    const bool right = id == Leg_Front_Right || id == Leg_Rear_Right;
+    return distance * (right ? 1.0f + crawl.right_ratio : 1.0f - crawl.right_ratio);
+}
+
+// d=15 mm。稳态一脚从落地到下次离地，另外三次摆动走 3d，
+// 两次同侧换腿各走 d/2，两次换侧各走 2d，合计 8d=120 mm。
+static void crawl_plan_slot(GaitParam *params)
+{
+    const uint8_t id = crawl_order[crawl.slot];
+    const bool rear = id == Leg_Rear_Right || id == Leg_Rear_Left;
+    const float d = params->std_step_length / 8.0f;
+    // Trot 错脚时支撑斜边更长，首次换侧两段各多移 3 mm，补足横向余量。
+    const float extra = crawl.staggered ? 0.2f * d : 0.0f;
+    crawl.ground_z = leg[id].Foot.p.z;
+    crawl.contact_since_s = -1.0f;
+    crawl.blocked_height = 0.0f;
+    // 起步先锁航向，排脚期保留原三角形。进入正常循环后再差动。
+    const float correction = walk_yaw_correction(&Euler_Angle);
+    crawl.yaw_delta = crawl.lead_in ? 0.0f : correction;
+    params->yaw_correction_m = crawl.yaw_delta; // [Codex 修改] 排脚时记录实际采用的 0
+    crawl.right_ratio = params->std_step_length > 0.0f ? crawl.yaw_delta / params->std_step_length : 0.0f;
+    crawl.before = rear ? d : 0.25f * d;
+    crawl.during = d;
+    crawl.after = rear ? 0.25f * d : d;
+    // 落点和支撑后移用同一比例，稳态围绕站姿中心对称伸缩。
+    crawl.landing_x = stand_x_m + crawl_travel(id, 4.0f * d);
+    if (crawl.lead_in && crawl.staggered && crawl.lead_in <= 2)
+    {
+        // Trot 停步后两对角脚一前一后。第二侧排脚时，四脚着地再找正，
+        // 使接下来要迈的后脚正好在中心后 4d，避免额外迈出一个超长步。
+        crawl.during = 0.0f;
+        if (rear)
+        {
+            crawl.before += extra;
+            crawl.after = crawl.align;
+            crawl.landing_x = stand_x_m + 2.5f * d + 2.0f * crawl.align;
+        }
+        else
+            crawl.before = crawl.align;
+    }
+    else if (crawl.lead_in && rear)
+    {
+        // 齐脚直接起摆时质心落在斜边上。先前移 d，再摆后脚，为同侧前脚留出支撑余量。
+        const float edge = 0.5f * (crawl.start_x[id - 1] + crawl.start_x[id + 1]);
+        crawl.before = fmaxf(0.0f, edge - stand_x_m + d);
+        crawl.during = 0.0f;
+        crawl.after = crawl.staggered ? 0.0f : -0.5f * d;
+        const uint8_t far_front = id == Leg_Rear_Right ? Leg_Front_Left : Leg_Front_Right;
+        const float far_x = crawl.start_x[far_front] - crawl.before - stand_x_m;
+        // 下次抬前腿时，支撑斜边的 X 中点要在质心前 d + extra。
+        crawl.landing_x = stand_x_m + 2.0f * (d + extra + crawl.after) - far_x;
+        crawl.align = 0.5f * (2.0f * d - far_x);
+    }
+    else if (crawl.lead_in)
+    {
+        // 首个前脚落下前不再前移，避免未迈的另一侧两脚过度后伸。
+        crawl.before = crawl.during = 0.0f;
+        if (crawl.staggered)
+        {
+            crawl.after += extra;
+            crawl.landing_x = stand_x_m + 1.5f * d + 2.0f * (crawl.align + extra);
+        }
+    }
+    const float lift_x = crawl.start_x[id] - crawl_travel(id, crawl.before);
+    if (id == Leg_Front_Right)
+    {
+        // [Codex 修改] 直接前移落点。偏航反向切换时只使用原离线验收 150 mm 内的余量。
+        crawl.rf_extra = fminf(crawl_rf_extra_m, fmaxf(0.0f, .150f - (crawl.landing_x - lift_x)));
+        crawl.landing_x += crawl.rf_extra;
+    }
+    params->step_length[id] = crawl.landing_x - lift_x;
+}
+
+static void crawl_enter(GaitParam *params)
+{
+    // 回中后 Keep 沿用末拍目标时继续下一腿。经起立或其他步态后重新排脚。
+    bool resume = crawl.paused;
+    for (uint8_t i = 0; i < 4; ++i)
+    {
+        const float x = leg[i].Foot_Target.p.x;
+        resume = resume && x == crawl.start_x[i];
+        crawl.start_x[i] = x;
+        params->step_length[i] = params->std_step_length;
+    }
+    if (!resume)
+    {
+        crawl.rf_extra = 0.0f;
+        // 从 Trot 的错脚姿态出发时，选择支撑斜边更靠后的那一侧先抬后腿。
+        const float right_edge = crawl.start_x[Leg_Front_Right] + crawl.start_x[Leg_Rear_Left];
+        const float left_edge = crawl.start_x[Leg_Front_Left] + crawl.start_x[Leg_Rear_Right];
+        crawl.slot = right_edge <= left_edge ? 0 : 2;
+        const uint8_t far_front = crawl.slot == 0 ? Leg_Front_Left : Leg_Front_Right;
+        crawl.staggered = crawl.start_x[far_front] > stand_x_m;
+        crawl.lead_in = crawl.staggered ? 4 : 2;
+    }
+    crawl.paused = false;
+    crawl.slot_start_s = 0.0f;
+    params->term = 4.0f * crawl_slot_s;
+    params->Walk_State = Later;
+    crawl_plan_slot(params);
+}
+
+// 三支点竖直反力（N，向上为正）。左右足迹各在一条直线上，先平衡横滚，
+// 再按实测前后力臂平衡俯仰。质心越过支撑边时只能退到边界，不能用负反力纠正。
+static void crawl_loads(uint8_t swing, float load[4])
+{
+    const bool right = swing == Leg_Front_Right || swing == Leg_Rear_Right;
+    const uint8_t single = swing ^ 1U; // 同侧剩下的一只脚
+    const uint8_t front = right ? Leg_Front_Left : Leg_Front_Right;
+    const uint8_t rear = right ? Leg_Rear_Left : Leg_Rear_Right;
+    const float half = 0.5f * crawl_hip_span_m;
+    const float xs = leg[single].Foot.p.x + (single == Leg_Front_Right || single == Leg_Front_Left ? half : -half);
+    const float xf = leg[front].Foot.p.x + half;
+    const float xr = leg[rear].Foot.p.x - half;
+    load[swing] = 0.0f;
+    load[single] = crawl_weight_n * (0.5f + (right ? -crawl_com_y_m : crawl_com_y_m) / crawl_track_m);
+    const float other = crawl_weight_n - load[single];
+    const float moment = crawl_weight_n * crawl_com_x_m - load[single] * xs - other * xr;
+    // [Codex 修改] 四腿换步统一按实测力臂分载，前腿起摆不再附加移重补偿。
+    load[front] = fminf(other, fmaxf(0.0f, moment / (xf - xr)));
+    load[rear] = other - load[front];
+}
+
+// 换腿跨过时段边界时也从精确落点接续，不重复发送上一段末拍。
+static float crawl_landed_x(uint8_t i)
+{
+    return i == crawl_order[crawl.slot] ? crawl.landing_x :
+           crawl.start_x[i] - crawl_travel(i, crawl.before) - crawl_travel(i, crawl.during);
+}
+
+// [Codex 修改] 只改 Crawl 前腿下降段。摆动时触地标志被屏蔽，用本拍反馈力矩反算。
+static void crawl_front_descent(uint8_t id, float t)
+{
+    foot *target = &leg[id].Foot_Target;
+    // 未确认受阻时保留原曲线的净空。Z 向上为正，余量相对本次起摆前实测脚高。
+    const float height = target->p.z - crawl.ground_z;
+    if (crawl.blocked_height == 0.0f)
+    {
+        const Order torque = {motor[2 * id].measure.T, motor[2 * id + 1].measure.T};
+        Point reaction;
+        // 脚比目标高超过 5 mm 且估计反力超过 10 N，连续 20 ms 才确认受阻。
+        if (leg[id].Foot.p.z - target->p.z <= 0.005f ||
+            !Estimate_Foot_Reaction(&leg[id], &torque, &reaction) || reaction.z <= 10.0f)
+        {
+            crawl.contact_since_s = -1.0f;
+            return;
+        }
+        if (crawl.contact_since_s < 0.0f)
+            crawl.contact_since_s = t;
+        if (t - crawl.contact_since_s < 0.020f || height <= 0.0f)
+            return;
+        crawl.blocked_height = height;
+    }
+
+    // 余程 H 内速度比例从 1 降到 0，积分后只再下降 H/2。X 和换腿时刻不变。
+    const float h = crawl.blocked_height;
+    target->p.z = crawl.ground_z + 0.5f * (h + height * height / h);
+    target->v.z *= height / h;
+}
+
+static void crawl_targets(GaitParam *params, float t)
+{
+    const uint8_t id = crawl_order[crawl.slot];
+    const float duration = crawl_slot_s - 2.0f * crawl_transfer_s;
+    const float land = crawl_slot_s - crawl_transfer_s;
+    const bool before = t < crawl_transfer_s;
+    const bool swing = !before && t < land;
+    const float local = swing ? t - crawl_transfer_s : (before ? t : t - land);
+    const float interval = swing ? duration : crawl_transfer_s;
+    const float u = local / interval;
+    const float s = u * u * (3.0f - 2.0f * u);
+    const float ds = 6.0f * u * (1.0f - u) / interval;
+    const float share = swing ? 1.0f : (before ? s : 1.0f - s);
+    const float travel = swing ? crawl.during : (before ? crawl.before : crawl.after);
+    float load[4];
+    crawl_loads(id, load);
+
+    for (uint8_t i = 0; i < 4; ++i)
+    {
+        foot *target = &leg[i].Foot_Target;
+        PD gains = params->VMC_Stance_Walk[i];
+        params->Leg_State[i] = Stance;
+        const float x0 = before ? crawl.start_x[i] :
+                         (swing ? crawl.start_x[i] - crawl_travel(i, crawl.before) : crawl_landed_x(i));
+        const float dx = crawl_travel(i, travel);
+        target->p = (Point){x0 - dx * s, 0.0f, -Action_Param.stand_height[i]};
+        target->v = (Point){-dx * ds, 0.0f, 0.0f};
+        // [Codex 修改] 右前落地后，趁左后换腿在 600 ms 内消化补偿。
+        // 若只改落点，下一轮起点也会前移，实际摆幅就会恢复到 120 mm。
+        if (i == Leg_Front_Right && id == Leg_Rear_Left)
+        {
+            const float phase = t / crawl_slot_s;
+            target->p.x -= crawl.rf_extra * phase * phase * (3.0f - 2.0f * phase);
+            target->v.x -= crawl.rf_extra * 6.0f * phase * (1.0f - phase) / crawl_slot_s;
+        }
+        if (i != id)
+        {
+            // 静态 PD 已承担约 W/4。只叠加差额，正值表示减载，不能再加一份完整重力。
+            gains.Feedforward_z = share * (0.25f * crawl_weight_n - load[i]);
+        }
+        else
+        {
+            gains = transfer_gains(params, i, share);
+            gains.Feedforward_z = 0.0f;
+            if (swing)
+            {
+                params->Leg_State[i] = Swing;
+                const bool front = i == Leg_Front_Right || i == Leg_Front_Left;
+                const float lift = i == Leg_Front_Right ? crawl_rf_step_height_m : crawl_step_height_m;
+                upright_swing(i, x0, crawl.landing_x, crawl.ground_z, lift,
+                              duration, local, front ? crawl_front_land_s : land_only_s);
+                if (front && u >= 0.70f)
+                    crawl_front_descent(i, local);
+            }
+            else
+            {
+                // 首尾释放、恢复静差，目标速度使用同一插值的导数。
+                // 受阻后从减速轨迹的实际终点接入原 120 ms 恢复段。
+                const float dz = crawl.ground_z + 0.5f * crawl.blocked_height - target->p.z;
+                target->p.z += dz * share;
+                target->v.z = dz * (before ? ds : -ds);
+            }
+        }
+        params->feedforward_z[i] = gains.Feedforward_z;
+        Apply_Foot_Target_Force(&leg[i], &gains);
+    }
+}
+
+// [Codex 修改] 普通回中、反向和切姿态只等当前脚恢复承重，不再等完整的四步。
+static void crawl_run(GaitParam *params, float t)
+{
+    for (uint8_t i = 0; i < 4; ++i)
+        Get_Now_Pos_Spd(i);
+    if (crawl.paused && params->Walk_State == Later)
+    {
+        crawl.paused = false;
+        crawl.slot_start_s = t;
+        crawl_plan_slot(params);
+    }
+    if (!crawl.paused && t - crawl.slot_start_s >= crawl_slot_s)
+    {
+        for (uint8_t i = 0; i < 4; ++i)
+            crawl.start_x[i] = crawl_landed_x(i) - crawl_travel(i, crawl.after);
+        if (crawl_order[crawl.slot] == Leg_Rear_Left)
+        {
+            crawl.start_x[Leg_Front_Right] -= crawl.rf_extra;
+            crawl.rf_extra = 0.0f;
+        }
+        crawl.slot = (crawl.slot + 1U) % 4U;
+        if (crawl.lead_in)
+            --crawl.lead_in;
+        crawl.slot_start_s += crawl_slot_s;
+        crawl.paused = params->Walk_State != Later;
+        if (crawl.paused)
+            params->yaw_correction_m = 0.0f;
+        if (!crawl.paused)
+            crawl_plan_slot(params);
+    }
+    params->last_t = params->t;
+    const float elapsed = crawl.paused ? 0.0f : t - crawl.slot_start_s;
+    params->t = crawl.slot * crawl_slot_s + elapsed;
+    if (!crawl.paused)
+    {
+        crawl_targets(params, elapsed);
+        return;
+    }
+    for (uint8_t i = 0; i < 4; ++i)
+    {
+        const Point end = {crawl.start_x[i], 0.0f, -Action_Param.stand_height[i]};
+        params->feedforward_z[i] = 0.0f;
+        hold_walk_foot(params, i, end, (Point){0}, &params->VMC_Stance_Walk[i]);
+    }
+    if (params->Walk_State != WalkCenterPending)
+    {
+        ChangeDogState(Keep);
+        SetDogChangeAble(ENABLE);
+    }
+}
+
 static float walk_start_yaw_deg; // 起步时的 IMU 航向（度），本次行走中保持不变
 
 // 算摇杆偏角（度）。以正前推或正后拉为 0°，机头左转为正，右转为负。
@@ -422,15 +756,16 @@ static float walk_yaw_correction(Euler *euler)
         return 0.0f;
 
     // 每次进入 Walk，只用第一次有效的 IMU 读数记录起步朝向。
-    if (!yaw_reference_ready)
+    if (!gait_param.yaw_reference_ready)
     {
         walk_start_yaw_deg = euler->Yaw;
-        yaw_reference_ready = true;
+        gait_param.yaw_reference_ready = true;
     }
 
     // 例：起步朝向 20°，左斜推 30°，目标就是 50°。一直这样推，目标仍是 50°。
     // 保持前推并把左右打正，摇杆偏角变成 0°，目标就回到起步时的 20°。
-    euler->Target_Yaw = walk_start_yaw_deg + walk_stick_angle_deg();
+    // [Codex 修改] Crawl 只保持起步航向，不读摇杆偏角。Trot 保留原转向。
+    euler->Target_Yaw = walk_start_yaw_deg + (crawl_active ? 0.0f : walk_stick_angle_deg());
 
     // Target_Yaw 是目标，Yaw 是 IMU 实测。remainderf 取最短角差，例如 359° 到 1° 只差 +2°。
     const float error_deg = remainderf(euler->Target_Yaw - euler->Yaw, 360.0f);
@@ -442,6 +777,11 @@ static float walk_yaw_correction(Euler *euler)
 //控制四条腿行走的函数
 void Walk_Away(GaitParam *gait_param, action_param *Action_Param, Euler *Euler_Angle, float t)
 {
+    if (crawl_active)
+    {
+        crawl_run(gait_param, t);
+        return;
+    }
     // [Codex 修改] 首拍和跨过半周期边界时，重新记录四脚起点。
     gait_param->last_t = gait_param->t;
     gait_param->t = fmodf(t, gait_param->term);
@@ -455,6 +795,7 @@ void Walk_Away(GaitParam *gait_param, action_param *Action_Param, Euler *Euler_A
         Action_Param->Launch_Flag = Finish;
     if (waiting || Action_Param->Launch_Flag == Finish)
     {
+        gait_param->yaw_correction_m = 0.0f;
         // 等待回中确认和停止时保持四脚的周期末目标。
         for (uint8_t i = 0; i < 4; ++i)
             hold_walk_foot(gait_param, i, leg[i].Foot_Target.p, (Point){0}, &gait_param->VMC_Stance_Walk[i]);
@@ -477,6 +818,7 @@ void Walk_Away(GaitParam *gait_param, action_param *Action_Param, Euler *Euler_A
     const float center_x = low_walk ? squat_x_m : stand_x_m;
     if (cycle_ended && gait_param->Walk_State == WalkCenterRequested)
     {
+        gait_param->yaw_correction_m = 0.0f;
         // [Codex 修改] 回中确认后走完整周期，直接保持末拍目标，取消额外半步回中。
         // gait_param->Walk_State = WalkCentering;
         // tick_start += t;
@@ -509,6 +851,7 @@ void Walk_Away(GaitParam *gait_param, action_param *Action_Param, Euler *Euler_A
         // [Codex 修改] 低姿态按标称步长比例缩放航向修正，80 mm 步长时单侧最多 10 mm。
         const float yaw_scale = low_walk ? low_step_length_m / step_length_m : 1.0f;
         const float correction = length != 0.0f && gait_param->Walk_State == Later ? walk_yaw_correction(Euler_Angle) * yaw_scale : 0.0f;
+        gait_param->yaw_correction_m = correction; // [Codex 修改] 下蹲记录缩放后的修正
         for (uint8_t i = 0; i < 4; ++i)
         {
             // 承重时沿用上一拍目标，另存实测高度，避免换相瞬间清掉支撑力。
@@ -580,6 +923,9 @@ void Set_Turning_Kp(float Kp)
 
 void walk_enter()
 {
+    crawl_active = false;
+    gait_param.yaw_correction_m = 0.0f;
+    gait_param.yaw_reference_ready = false;
     gait_param.t = 0.0f;
     gait_param.last_t = 0.0f;
     SetDogChangeAble(DISABLE);     // 动作完成前禁止切换状态
@@ -593,7 +939,12 @@ void walk_enter()
         // [Codex 修改] 只在起步时切换周期，避免行走中改变相位。
         if (LOAD_POSTURE_ACTIVE)
             gait_param.term = Is_Low_Posture() ? low_period_s : normal_period_s;
-        yaw_reference_ready = false;
+        crawl_active = LOAD_POSTURE_ACTIVE && !Is_Low_Posture() &&
+                       gait_param.Dire == Front && forward_gait == Crawl;
+        if (crawl_active)
+            crawl_enter(&gait_param);
+        else
+            crawl.paused = false;
         const Pos_motor pure_torque = {0};
         Change_Dog_Pitch_State(Follow_Dog);
         Set_All_Motor_Param(&pure_torque);

@@ -37,8 +37,8 @@ action_param Action_Param = {
     .keep_type = 0,
 
     // Stand状态参数
-    //加上下坠的，最终保持高度在270左右
-    .stand_height = {0.307f, 0.307f, 0.307f, 0.307f},
+    // [Codex 修改] 直立目标 287 mm，10 kg 四脚均载时估算承重高度约 262 mm。
+    .stand_height = {0.287f, 0.287f, 0.287f, 0.287f},
     .stand_tm = 4.0f, // 起立时间（s）
     .VMC_Swing_Stand = {foot_pd, foot_pd, foot_pd, foot_pd},
     .Posctrl_stand = {0},
@@ -336,8 +336,9 @@ bool Judge_Keep_State(void)
         {
             // 承重时按期望实际高度验收，PD 目标中的静差补偿不计入误差（m）。
             const bool front = i == Leg_Front_Right || i == Leg_Front_Left;
+            // [Codex 修改] 直立验收跟随设定站高，沿用原 27 mm 承重静差。
             expected_z = low_posture ? (front ? -0.170f : -0.200f)
-                                     : -0.280f;
+                                     : -Action_Param.stand_height[i] + 0.027f;
         }
         if (!Abs_Diff_Judge(leg[i].Foot.p.x * scale, target.x * scale, x_limit))
             errors |= 1U << i;

@@ -323,31 +323,63 @@ struct StepSample
     uint32_t contact_mask;
 };
 
+// [Codex 修改] 航向数组追加在旧记录之后，和 samples 使用同一下标。
+struct HeadingSample
+{
+    float yaw_deg, target_yaw_deg; // 尚未锁定起步朝向时，目标为 NaN
+    float correction_m; // 规划已采用的单侧步长修正（m），不含右前固定补偿
+    uint32_t imu_fresh; // 本拍姿态是否有效，换腿前仍沿用上次规划
+};
+
 static constexpr uint32_t step_log_capacity = 300; // 10 ms 一条，记录前约 3 s
 struct StepLog
 {
     uint32_t count;
     StepSample samples[step_log_capacity];
+    HeadingSample heading[step_log_capacity];
 };
 volatile StepLog step_log;
 
-// [Codex 修改] Keep/Walk 中约每 10 ms 观测；承重 Walk 前 300 条同时写入日志。
+// [Codex 修改] 正常直立到位后记录约 5 s。提前起步保留已有帧，停步和下蹲不覆盖。
+struct StandSample
+{
+    StepSample body;
+    float joint_rad[MOTOR_COUNT]; // 腿号顺序，每腿依次为髋、膝关节角（rad）
+};
+static constexpr uint32_t stand_log_capacity = 50; // 静态每 100 ms 一帧，节省 DTCM
+struct StandLog
+{
+    uint32_t count;
+    StandSample samples[stand_log_capacity];
+};
+volatile StandLog stand_log;
+static_assert(sizeof(StepSample) == 268 && sizeof(HeadingSample) == 16 && sizeof(StandSample) == 300,
+              "Check binary log layout");
+
 static void observe_and_record_step(DOG_State before, DOG_State after)
 {
-    static uint32_t start_ms;
+    static uint32_t start_ms; // 直立与行走互斥，各自从进入状态时计时
     const uint32_t now = HAL_GetTick();
     const bool walking = after == Walk;
+    const bool standing = after == Keep && GetLastDogState() == Stand && !posture_timed_out;
     const bool reset_contacts = before != Walk && before != Keep; // 新进入观测状态时清除旧触地标记
     if (LOAD_POSTURE_ACTIVE && walking && before != Walk)
     {
         start_ms = now;
         step_log.count = 0;
     }
+    if (LOAD_POSTURE_ACTIVE && before == Stand && after == Keep)
+    {
+        start_ms = now;
+        stand_log.count = 0;
+    }
 
     // 按起点安排采样，避免约 3 ms 的控制节拍把每次间隔都推迟到 12 ms。
     const uint32_t elapsed = now - start_ms;
-    const uint32_t index = step_log.count;
-    const bool record = LOAD_POSTURE_ACTIVE && walking && index < step_log_capacity && elapsed >= index * 10U;
+    const uint32_t index = walking ? step_log.count : stand_log.count;
+    const bool record = LOAD_POSTURE_ACTIVE &&
+        ((walking && index < step_log_capacity && elapsed >= index * 10U) ||
+         (standing && index < stand_log_capacity && elapsed >= index * 100U));
     // Keep 中及日志写满后仍更新 Watch；行走记录与反算力共用同一拍反馈力矩。
     if (!record && !reset_contacts && now - foot_force_observation.tick_ms < 10U)
         return;
@@ -364,7 +396,7 @@ static void observe_and_record_step(DOG_State before, DOG_State after)
     if (!record)
         return;
 
-    volatile StepSample &sample = step_log.samples[index];
+    volatile StepSample &sample = walking ? step_log.samples[index] : stand_log.samples[index].body;
     sample.time_ms = elapsed;
     sample.pitch_deg = Euler_Angle.Pitch;
     sample.roll_deg = Euler_Angle.Roll;
@@ -373,7 +405,9 @@ static void observe_and_record_step(DOG_State before, DOG_State after)
         sample.target_z_m[i] = leg[i].Foot_Target.p.z;
         sample.actual_z_m[i] = leg[i].Foot.p.z;
         sample.force_z_n[i] = leg[i].VMC_Output_Force.z;
-        sample.feedforward_z_n[i] = gait_param.feedforward_z[i];
+        // 静站用 Keep 的站立增益，不能沿用上一段行走的前馈。
+        sample.feedforward_z_n[i] = walking ? gait_param.feedforward_z[i] :
+                                             Action_Param.VMC_Swing_Stand[i].Feedforward_z;
         sample.target_x_m[i] = leg[i].Foot_Target.p.x;
         sample.actual_x_m[i] = leg[i].Foot.p.x;
         sample.force_x_n[i] = leg[i].VMC_Output_Force.x;
@@ -391,7 +425,25 @@ static void observe_and_record_step(DOG_State before, DOG_State after)
         sample.target_nm[id] = motor[id].target.T;
         sample.measured_nm[id] = measured_nm[id];
     }
-    step_log.count = index + 1U; // 整条写完才计入有效记录
+    // [Codex 修改] 附加字段写完才计入有效记录，不在日志中重新计算航向控制量。
+    if (walking)
+    {
+        volatile HeadingSample &heading = step_log.heading[index];
+        heading.yaw_deg = Euler_Angle.Yaw;
+        heading.target_yaw_deg = gait_param.yaw_reference_ready ? Euler_Angle.Target_Yaw : NAN;
+        heading.correction_m = gait_param.yaw_correction_m;
+        heading.imu_fresh = IMU_IsAttitudeFresh();
+        step_log.count = index + 1U;
+    }
+    else
+    {
+        for (uint8_t i = 0; i < 4; ++i)
+        {
+            stand_log.samples[index].joint_rad[2*i] = leg[i].Joint.Pos.Alpha;
+            stand_log.samples[index].joint_rad[2*i+1] = leg[i].Joint.Pos.Beta;
+        }
+        stand_log.count = index + 1U;
+    }
 }
 
 /**

@@ -31,7 +31,7 @@ typedef enum
     Later = 1,
     Stop = 2,
     WalkCenterPending = 3,  // 摇杆已回中，等待持续时间达到停止条件。
-    WalkCenterRequested,    // 已确认回中，等当前整周期结束。
+    WalkCenterRequested,    // 已确认回中，Trot 等整周期，Crawl 等当前单腿恢复承重。
     WalkCentering,          // 最后半步，四脚回到当前姿态的行走中心。
 } walk_state;
 
@@ -66,6 +66,7 @@ typedef enum
     UpHill,
     HighTrot, // 过双木桥用
     UpStep,   // 上台阶用
+    Crawl,    // [Codex 修改] 直立承重前进，单腿摆动。
 } Gait;       // 步态
 
 typedef enum
@@ -107,12 +108,17 @@ typedef struct
     Pos_motor Posctrl_Stance; // Stance电机位控参数
 
     slope Scope;
+    // [Codex 修改] 行走日志使用本时段已采用的单侧修正，正值表示右腿多走。
+    float yaw_correction_m;
+    bool yaw_reference_ready; // 本次行走已锁定起步朝向
 } GaitParam;
 
 extern GaitParam gait_param;
 #ifdef __cplusplus
 extern "C" {
 #endif
+// [Codex 修改] 在 Keep 中选 Trot 或 Crawl，进入 Walk 时锁定，途中不切换。
+extern volatile Gait forward_gait;
 void Set_Target_Yaw(float Target_Yaw);
 void Set_Walk_Dire(dire_state Dire);
 void Set_Walk_Length(float Walk_Length);
