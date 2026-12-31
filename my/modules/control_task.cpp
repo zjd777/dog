@@ -94,6 +94,13 @@ static uint8_t read_remote_input()
     return input;
 }
 
+// SBUS 持续接收。仅在 Crawl 换腿边界取一次最新指令，直立前推才继续下一腿。
+bool Crawl_Forward_Requested(void)
+{
+    const uint8_t forward = RemoteAllowWalk | RemoteNormalPosture | RemoteForward;
+    return (remote_input & forward) == forward;
+}
+
 // [Codex 修改] 状态请求与 DogFSM 在同一个 TIM3 节拍内处理。
 static void update_remote_state()
 {
@@ -123,6 +130,10 @@ static void update_remote_state()
         saw_hold = false;
         return;
     }
+
+    // 保护每拍执行，Crawl 的普通指令由步态在 600 ms 边界处理。
+    if (GetNowDogState() == Walk && Is_Crawl_Active())
+        return;
 
     const bool low_requested = (input & RemoteLowPosture) != 0U;
     const uint8_t posture = input & (RemoteNormalPosture | RemoteLowPosture);
@@ -156,7 +167,12 @@ static void update_remote_state()
         // 超时保持期间摇杆不能起步，重新选择姿态并到位后恢复。
         if (posture_timed_out ? (posture_selected && posture_changed) : change_posture)
         {
-            if (Release_Stand_Trim())
+            if (!Release_Stand_Trim())
+                break;
+            // joint_limits_ok 已在本拍刷新四腿实测位置。正常起立和同姿态重试不收步。
+            if (LOAD_POSTURE_ACTIVE && change_posture && Posture_Step_Mask())
+                ChangeDogState(AlignFeet);
+            else
                 ChangeDogState(low_requested ? Squat : Stand);
         }
         // 起步前撤掉静站横滚调平，再按原承重高度复查四腿到位。
@@ -168,8 +184,8 @@ static void update_remote_state()
         }
         break;
     case Walk:
-        // 已开始收脚时走完这半步。急停和反馈异常仍由前面的保护处理。
-        if (gait_param.Walk_State == Stop || gait_param.Walk_State == WalkCentering)
+        // 已请求停步时交给步态处理。急停和反馈异常仍由前面的保护处理。
+        if (gait_param.Walk_State == Stop)
             break;
         if (hold || !posture_selected || change_posture ||
             (stick_moved && direction != gait_param.Dire))

@@ -30,9 +30,8 @@ typedef enum
     First = 0,
     Later = 1,
     Stop = 2,
-    WalkCenterPending = 3,  // 摇杆已回中，等待持续时间达到停止条件。
-    WalkCenterRequested,    // 已确认回中，Trot 等整周期，Crawl 等当前单腿恢复承重。
-    WalkCentering,          // 最后半步，四脚回到当前姿态的行走中心。
+    WalkCenterPending = 3,  // Trot 等待摇杆回中满 150 ms。
+    WalkCenterRequested,    // Trot 已确认回中，等整周期结束。
 } walk_state;
 
 typedef enum
@@ -128,6 +127,8 @@ extern "C" {
 #endif
 // [Codex 修改] 在 Keep 中选 Trot 或 Crawl，进入 Walk 时锁定，途中不切换。
 extern volatile Gait forward_gait;
+bool Is_Crawl_Active(void);
+uint8_t Posture_Step_Mask(void);
 void Set_Target_Yaw(float Target_Yaw);
 void Set_Walk_Dire(dire_state Dire);
 void Set_Walk_Length(float Walk_Length);

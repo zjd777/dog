@@ -216,7 +216,6 @@ void Kinematic_Inversion(Param *param, foot *Foot, Kine *Joint)
 
 //调用位置求解，再算关节角速度；全部成功才更新 Joint
 //来自ai的莫名其妙的防御性编程，就是逆解函数，加了一层结算完成判断
-static bool Kinematic_Inversion_Try(Param *param, foot *Foot, Kine *Joint);
 static bool Kinematic_Inversion_Update(Param *param, foot *Foot, Kine *Joint);
 
 /* 仅求膝向后弯的解，失败时保留传入的位置和速度。 */
@@ -225,7 +224,7 @@ void Kinematic_Inversion(Param *param, foot *Foot, Kine *Joint)
     Kinematic_Inversion_Try(param, Foot, Joint);
 }
 
-static bool Kinematic_Inversion_Try(Param *param, foot *Foot, Kine *Joint)
+bool Kinematic_Inversion_Try(Param *param, foot *Foot, Kine *Joint)
 {
     if (!isfinite(Foot->p.x) || !isfinite(Foot->p.z) ||
         !isfinite(Foot->v.x) || !isfinite(Foot->v.z))

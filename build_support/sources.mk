@@ -42,6 +42,7 @@ C_SOURCES := \
   my/modules/fsm.c \
   my/optional/delay_DWT.c \
   my/optional/pos_ctrl.c \
+  my/modules/walk_imu.c \
   my/modules/walk.c \
   Device/remote_control/obstacle_course.c\
   build_support/runtime.c

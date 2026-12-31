@@ -15,12 +15,10 @@
  */
 #include "action.h"
 #include "walk.h"
-// #include "timer.h"
 #include "imu.h"
 #include "delay_DWT.h"
 #include "pos_ctrl.h"
-// #include "A1_motor.h"
-#include "pos_ctrl.h"
+#include "walk_imu.h"
 
 action_param Action_Param = {
 
@@ -37,8 +35,8 @@ action_param Action_Param = {
     .keep_type = 0,
 
     // Stand状态参数
-    // [Codex 修改] 直立目标 287 mm，10 kg 四脚均载时估算承重高度约 262 mm。
-    .stand_height = {0.287f, 0.287f, 0.287f, 0.287f},
+    // 起立、直立保持和行走支撑共用，单位 m，依次为右前、右后、左后、左前。
+    .stand_height = {0.300f, 0.300f, 0.287f, 0.287f},
     .stand_tm = 4.0f, // 起立时间（s）
     .VMC_Swing_Stand = {foot_pd, foot_pd, foot_pd, foot_pd},
     .Posctrl_stand = {0},
@@ -57,8 +55,7 @@ bool posture_timed_out = false; // 超时进入 Keep 后仍保持原目标，不
 static Point keep_after_walk[4];
 static int stand_trim_ticks; // 静站补偿的渐入拍数，起步或下蹲前退回 0
 static const int rise_ticks = 200; // 3 ms 一拍，共 600 ms
-static int support_ticks; // 起立后单独渐入右侧支撑高度，起步时保留
-static float stand_roll_m;  // 右倾为正，右腿伸长、左腿缩短
+static float stand_roll_m; // 右倾为正，右腿已到目标高度时只缩短左腿
 static bool release_stand;
 
 bool Is_Low_Posture(void)
@@ -343,7 +340,7 @@ bool Judge_Keep_State(void)
             const bool front = i == Leg_Front_Right || i == Leg_Front_Left;
             // [Codex 修改] 直立验收跟随设定站高，沿用原 27 mm 承重静差。
             expected_z = low_posture ? (front ? -0.170f : -0.200f)
-                                     : -Action_Param.stand_height[i] + 0.027f;
+                                     : Upright_Support_Z(i) + 0.027f;
         }
         if (!Abs_Diff_Judge(leg[i].Foot.p.x * scale, target.x * scale, x_limit))
             errors |= 1U << i;
@@ -417,17 +414,20 @@ void keep_enter()
     stand_trim_ticks = 0;
     stand_roll_m = 0.0f;
     release_stand = false;
-    support_ticks = GetLastDogState() == Walk && !low_posture ? rise_ticks : 0;
     // [Codex 修改] 保持沿用起立的机身坐标和纯力矩模式。
     Change_Dog_Pitch_State(Follow_Dog);
     Set_All_Motor_Param(&Action_Param.Posctrl_keep);
-    if (GetLastDogState() == Walk)
+    if (GetLastDogState() == Walk || GetLastDogState() == AlignFeet)
     {
-        // 承重或回中后延续末端目标，避免突然清掉位置纠偏力。
+        // 直立停步保留落脚 X，Z 采用各腿的直立支撑高度。
         for (uint8_t i = 0; i < 4; ++i)
         {
-            if (LOAD_POSTURE_ACTIVE || gait_param.Walk_State == WalkCentering)
+            if (LOAD_POSTURE_ACTIVE)
+            {
                 keep_after_walk[i] = leg[i].Foot_Target.p;
+                if (!low_posture)
+                    keep_after_walk[i].z = Upright_Support_Z(i);
+            }
             else
             {
                 Get_Now_Pos_Spd(i);
@@ -438,35 +438,22 @@ void keep_enter()
 }
 extern float data2send[10];
 
-// 直立承重保持和行走共用，起立轨迹与实测到位判据仍用原站姿基准。
+// 站高为正，足端在髋下方时 Z 为负。
 float Upright_Support_Z(uint8_t id)
 {
-    if (LOAD_POSTURE_ACTIVE && (id == Leg_Front_Right || id == Leg_Rear_Right))
-        return -0.300f;
     return -Action_Param.stand_height[id];
 }
 
-// 起步只撤掉 IMU 调平，保留右腿加长量。
+// 起步前只撤掉 IMU 调平。
 bool Release_Stand_Trim(void)
 {
     release_stand = true;
-    return stand_trim_ticks == 0 && (support_ticks == 0 || support_ticks == rise_ticks);
-}
-
-// 正值表示右倾，静站和 Crawl 共用 ±0.5° 死区。姿态过期时两者各自平滑退回零。
-float Roll_Level_Error_Deg(void)
-{
-    if (!IMU_IsAttitudeFresh())
-        return 0.0f;
-    const float roll = Euler_Angle.Roll;
-    return copysignf(fmaxf(fabsf(roll) - 0.5f, 0.0f), roll);
+    return stand_trim_ticks == 0;
 }
 
 static float update_stand_trim(void)
 {
     // TIM3 每拍 3 ms，200 拍渐入，退出时每拍退 5 格，最多 120 ms。
-    if (support_ticks < rise_ticks)
-        ++support_ticks;
     if (release_stand)
         stand_trim_ticks = stand_trim_ticks > 5 ? stand_trim_ticks - 5 : 0;
     else if (stand_trim_ticks < rise_ticks)
@@ -478,26 +465,22 @@ static float update_stand_trim(void)
     return (float)stand_trim_ticks / rise_ticks;
 }
 
-// 直立 Keep 的右前、右后目标为 315 mm。左倾时允许缩短，右倾时不再额外伸长。
-static float right_keep_z(uint8_t id, float base_z, float dz)
-{
-    const float progress = (float)support_ticks / rise_ticks;
-    return base_z + progress * (Upright_Support_Z(id) - base_z) - fminf(dz, 0.0f);
-}
-
 void keep_run()
 {
     // [Codex 修改] 正常保持沿用起立增益，避免切换时纠偏力突变。
     const PD *gains = low_posture ? Action_Param.VMC_Stance_Keep : Action_Param.VMC_Swing_Stand;
+    const bool hold_feet = GetLastDogState() == Walk || GetLastDogState() == AlignFeet;
     const bool level = LOAD_POSTURE_ACTIVE && !low_posture && !posture_timed_out &&
-                       (GetLastDogState() == Walk || (GetLastDogState() == Stand && Action_Param.keep_type == 0));
+                       (hold_feet || (GetLastDogState() == Stand && Action_Param.keep_type == 0));
     const float share = level ? update_stand_trim() : 0.0f;
     const float dz = share * stand_roll_m;
+    // 右腿只允许在站高基础上缩短，右倾时不额外伸长。
+    const float right_dz = -fminf(dz, 0.0f);
 
-    if (GetLastDogState() == Walk)
+    if (hold_feet)
     {
         Keep_All_Leg(keep_after_walk[0].x, keep_after_walk[1].x, keep_after_walk[2].x, keep_after_walk[3].x,
-                     right_keep_z(0, keep_after_walk[0].z, dz), right_keep_z(1, keep_after_walk[1].z, dz),
+                     keep_after_walk[0].z + right_dz, keep_after_walk[1].z + right_dz,
                      keep_after_walk[2].z + dz, keep_after_walk[3].z + dz,
                      gains);
         SetDogChangeAble(ENABLE);
@@ -515,8 +498,8 @@ void keep_run()
     if (Action_Param.keep_type == 0)
     {
         Keep_All_Leg(stand_x_m, stand_x_m, stand_x_m, stand_x_m,
-                     right_keep_z(0, -Action_Param.stand_height[0], dz), right_keep_z(1, -Action_Param.stand_height[1], dz),
-                     -Action_Param.stand_height[2] + dz, -Action_Param.stand_height[3] + dz,
+                     Upright_Support_Z(0) + right_dz, Upright_Support_Z(1) + right_dz,
+                     Upright_Support_Z(2) + dz, Upright_Support_Z(3) + dz,
                      gains);
         SetDogChangeAble(ENABLE);
     }

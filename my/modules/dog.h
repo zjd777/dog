@@ -189,6 +189,7 @@ extern float data2send[10];
 
 void Kinematic_Solution(Param *param, foot *Foot, Kine *Joint);
 void Kinematic_Inversion(Param *param, foot *Foot, Kine *Joint);
+bool Kinematic_Inversion_Try(Param *param, foot *Foot, Kine *Joint);
 void Joint_Convert_To_Motor(Param *param, Kine *Joint, Kine *Motor);
 void Motor_Convert_To_Joint(Param *param, Kine *Joint, Kine *Motor);
 void Motor_Convert_To_Foot(Param *param, foot *Foot, Kine *Joint, Kine *Motor);

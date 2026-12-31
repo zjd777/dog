@@ -23,6 +23,7 @@ extern "C"
 uint8_t control_task_init(bool enable_imu);
 void control_task ();
 bool joint_limits_ok(uint8_t first_leg, uint8_t end_leg);
+bool Crawl_Forward_Requested(void);
 
 // 仅供调试记录，不影响保护及重新解锁。
 typedef enum {

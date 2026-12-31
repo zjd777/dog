@@ -36,6 +36,7 @@ FSM_State StateMap[] =
         {test1_enter, test1_run, test1_exit},
         {test2_enter, test2_run, test2_exit},
         {test3_enter, test3_run, test3_exit},
+        {align_feet_enter, align_feet_run, align_feet_exit},
 };
 
 FSM_State *pCurrentState = &StateMap[Start]; // 一个存储当前状态的指针,可以随时切换

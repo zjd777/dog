@@ -32,6 +32,7 @@ typedef enum // 这里用枚举量定义了狗的状态
     Test1,
     Test2,
     Test3,
+    AlignFeet,   // 切换直立、下蹲前逐腿收步
 } DOG_State;
 
 typedef struct
@@ -65,8 +66,12 @@ void start_exit(void);
 void start_run(void);
 
 void keep_enter(void);
-void keep_exit(void);
 void keep_run(void);
+void keep_exit(void);
+
+void align_feet_enter(void);
+void align_feet_run(void);
+void align_feet_exit(void);
 
 void squat_enter(void);
 void squat_exit(void);
