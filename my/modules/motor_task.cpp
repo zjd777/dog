@@ -34,7 +34,7 @@ static constexpr uint8_t single_leg_knee_id = single_leg_hip_id + 1U;
 static constexpr uint8_t single_leg_motor_ids[] = {single_leg_hip_id, single_leg_knee_id};
 static constexpr uint8_t first_active_motor_id = SINGLE_LEG_REMOTE_TEST ? single_leg_hip_id : 0U;
 static constexpr uint8_t end_active_motor_id = SINGLE_LEG_REMOTE_TEST ? single_leg_knee_id + 1U : MOTOR_COUNT;
-static volatile uint32_t motor_feedback_tick[MOTOR_COUNT];
+volatile uint32_t motor_feedback_tick[MOTOR_COUNT];
 static volatile bool uart_rearm_required; // 即使控制两拍之间已恢复，也必须先撤力再重新解锁
 static volatile uint32_t feedback_interval_ms[MOTOR_COUNT]; // 最近两帧合法反馈的间隔，首帧为 0
 

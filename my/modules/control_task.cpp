@@ -155,9 +155,13 @@ static void update_remote_state()
     case Keep:
         // 超时保持期间摇杆不能起步，重新选择姿态并到位后恢复。
         if (posture_timed_out ? (posture_selected && posture_changed) : change_posture)
-            ChangeDogState(low_requested ? Squat : Stand);
-        // 超时禁止起步。即使之前已到位，起步前也要复查四腿当前的 X、Z 误差。
-        else if (!posture_timed_out && allow_walk && posture_selected && walk_requested && Judge_Keep_State())
+        {
+            if (Release_Stand_Trim())
+                ChangeDogState(low_requested ? Squat : Stand);
+        }
+        // 起步前撤掉静站横滚调平，再按原承重高度复查四腿到位。
+        else if (!posture_timed_out && allow_walk && posture_selected && walk_requested &&
+                 Release_Stand_Trim() && Judge_Keep_State())
         {
             Set_Walk_Dire(direction);
             ChangeDogState(Walk);
@@ -331,12 +335,21 @@ struct HeadingSample
     uint32_t imu_fresh; // 本拍姿态是否有效，换腿前仍沿用上次规划
 };
 
+// 追加在航向数组后，旧字段偏移不变。分载是三足目标，实际前馈见 samples。
+struct CrawlSample
+{
+    float load_n[4], roll_request_n, roll_allowed_n;
+    float diagonal_margin_mm, shift_x_mm;
+    uint8_t feedback_age_ms[MOTOR_COUNT]; // 采样时各电机最新回包距今的毫秒数
+};
+
 static constexpr uint32_t step_log_capacity = 300; // 10 ms 一条，记录前约 3 s
 struct StepLog
 {
     uint32_t count;
     StepSample samples[step_log_capacity];
     HeadingSample heading[step_log_capacity];
+    CrawlSample crawl[step_log_capacity];
 };
 volatile StepLog step_log;
 
@@ -353,7 +366,8 @@ struct StandLog
     StandSample samples[stand_log_capacity];
 };
 volatile StandLog stand_log;
-static_assert(sizeof(StepSample) == 268 && sizeof(HeadingSample) == 16 && sizeof(StandSample) == 300,
+static_assert(sizeof(StepSample) == 268 && sizeof(HeadingSample) == 16 && sizeof(StandSample) == 300 &&
+              sizeof(CrawlSample) == 40 && sizeof(StepLog) == 97204,
               "Check binary log layout");
 
 static void observe_and_record_step(DOG_State before, DOG_State after)
@@ -433,6 +447,15 @@ static void observe_and_record_step(DOG_State before, DOG_State after)
         heading.target_yaw_deg = gait_param.yaw_reference_ready ? Euler_Angle.Target_Yaw : NAN;
         heading.correction_m = gait_param.yaw_correction_m;
         heading.imu_fresh = IMU_IsAttitudeFresh();
+        volatile CrawlSample &support = step_log.crawl[index];
+        for (uint8_t i = 0; i < 4; ++i)
+            support.load_n[i] = gait_param.support.load_n[i];
+        support.roll_request_n = gait_param.support.roll_request_n;
+        support.roll_allowed_n = gait_param.support.roll_allowed_n;
+        support.diagonal_margin_mm = gait_param.support.diagonal_margin_m * 1000.0f;
+        support.shift_x_mm = gait_param.support.shift_x_m * 1000.0f;
+        for (uint8_t id = 0; id < MOTOR_COUNT; ++id)
+            support.feedback_age_ms[id] = now - motor_feedback_tick[id];
         step_log.count = index + 1U;
     }
     else

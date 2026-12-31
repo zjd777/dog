@@ -55,6 +55,11 @@ static float tick_start = 0; // 动作的开始时间(s)
 static bool low_posture;
 bool posture_timed_out = false; // 超时进入 Keep 后仍保持原目标，不能把超时当成到位。
 static Point keep_after_walk[4];
+static int stand_trim_ticks; // 静站补偿的渐入拍数，起步或下蹲前退回 0
+static const int rise_ticks = 200; // 3 ms 一拍，共 600 ms
+static int support_ticks; // 起立后单独渐入右侧支撑高度，起步时保留
+static float stand_roll_m;  // 右倾为正，右腿伸长、左腿缩短
+static bool release_stand;
 
 bool Is_Low_Posture(void)
 {
@@ -409,6 +414,10 @@ void start_exit(void)
 /* ---------------------------------------保持------------------------------------------ */
 void keep_enter()
 {
+    stand_trim_ticks = 0;
+    stand_roll_m = 0.0f;
+    release_stand = false;
+    support_ticks = GetLastDogState() == Walk && !low_posture ? rise_ticks : 0;
     // [Codex 修改] 保持沿用起立的机身坐标和纯力矩模式。
     Change_Dog_Pitch_State(Follow_Dog);
     Set_All_Motor_Param(&Action_Param.Posctrl_keep);
@@ -429,15 +438,67 @@ void keep_enter()
 }
 extern float data2send[10];
 
+// 直立承重保持和行走共用，起立轨迹与实测到位判据仍用原站姿基准。
+float Upright_Support_Z(uint8_t id)
+{
+    if (LOAD_POSTURE_ACTIVE && (id == Leg_Front_Right || id == Leg_Rear_Right))
+        return -0.300f;
+    return -Action_Param.stand_height[id];
+}
+
+// 起步只撤掉 IMU 调平，保留右腿加长量。
+bool Release_Stand_Trim(void)
+{
+    release_stand = true;
+    return stand_trim_ticks == 0 && (support_ticks == 0 || support_ticks == rise_ticks);
+}
+
+// 正值表示右倾，静站和 Crawl 共用 ±0.5° 死区。姿态过期时两者各自平滑退回零。
+float Roll_Level_Error_Deg(void)
+{
+    if (!IMU_IsAttitudeFresh())
+        return 0.0f;
+    const float roll = Euler_Angle.Roll;
+    return copysignf(fmaxf(fabsf(roll) - 0.5f, 0.0f), roll);
+}
+
+static float update_stand_trim(void)
+{
+    // TIM3 每拍 3 ms，200 拍渐入，退出时每拍退 5 格，最多 120 ms。
+    if (support_ticks < rise_ticks)
+        ++support_ticks;
+    if (release_stand)
+        stand_trim_ticks = stand_trim_ticks > 5 ? stand_trim_ticks - 5 : 0;
+    else if (stand_trim_ticks < rise_ticks)
+        ++stand_trim_ticks;
+    release_stand = false;
+    // 静站只改 PD 目标高度，死区外每度 1 mm，单侧限 8 mm。
+    const float target = fmaxf(-0.008f, fminf(0.008f, Roll_Level_Error_Deg() * 0.001f));
+    stand_roll_m += 0.05f * (target - stand_roll_m);
+    return (float)stand_trim_ticks / rise_ticks;
+}
+
+// 直立 Keep 的右前、右后目标为 315 mm。左倾时允许缩短，右倾时不再额外伸长。
+static float right_keep_z(uint8_t id, float base_z, float dz)
+{
+    const float progress = (float)support_ticks / rise_ticks;
+    return base_z + progress * (Upright_Support_Z(id) - base_z) - fminf(dz, 0.0f);
+}
+
 void keep_run()
 {
     // [Codex 修改] 正常保持沿用起立增益，避免切换时纠偏力突变。
     const PD *gains = low_posture ? Action_Param.VMC_Stance_Keep : Action_Param.VMC_Swing_Stand;
+    const bool level = LOAD_POSTURE_ACTIVE && !low_posture && !posture_timed_out &&
+                       (GetLastDogState() == Walk || (GetLastDogState() == Stand && Action_Param.keep_type == 0));
+    const float share = level ? update_stand_trim() : 0.0f;
+    const float dz = share * stand_roll_m;
 
     if (GetLastDogState() == Walk)
     {
         Keep_All_Leg(keep_after_walk[0].x, keep_after_walk[1].x, keep_after_walk[2].x, keep_after_walk[3].x,
-                     keep_after_walk[0].z, keep_after_walk[1].z, keep_after_walk[2].z, keep_after_walk[3].z,
+                     right_keep_z(0, keep_after_walk[0].z, dz), right_keep_z(1, keep_after_walk[1].z, dz),
+                     keep_after_walk[2].z + dz, keep_after_walk[3].z + dz,
                      gains);
         SetDogChangeAble(ENABLE);
         return;
@@ -454,8 +515,8 @@ void keep_run()
     if (Action_Param.keep_type == 0)
     {
         Keep_All_Leg(stand_x_m, stand_x_m, stand_x_m, stand_x_m,
-                     -Action_Param.stand_height[0], -Action_Param.stand_height[1],
-                     -Action_Param.stand_height[2], -Action_Param.stand_height[3],
+                     right_keep_z(0, -Action_Param.stand_height[0], dz), right_keep_z(1, -Action_Param.stand_height[1], dz),
+                     -Action_Param.stand_height[2] + dz, -Action_Param.stand_height[3] + dz,
                      gains);
         SetDogChangeAble(ENABLE);
     }

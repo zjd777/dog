@@ -83,6 +83,14 @@ typedef struct
 } slope;
 typedef struct
 {
+    float load_n[4]; // 三足理论分载，含调平，未乘换载比例
+    float roll_request_n, roll_allowed_n; // 请求和支撑几何允许的移重，向右为正
+    float diagonal_margin_m; // 实测足点对角支撑边余量，负值越界
+    float shift_x_m; // 本拍公共足端 X 偏移
+} CrawlSupport;
+
+typedef struct
+{
     leg_state Leg_State[4]; // 腿的状态(支撑/摆动相)
     walk_state Walk_State;  // 起步、运动、回中确认或停止
     dire_state Dire;        // 往前还是往后走
@@ -92,6 +100,7 @@ typedef struct
     float step_height;      // 步高 (m)
     float step_height_down; // 支撑腿下沉步高
     float feedforward_z[4]; // 各腿本拍实际叠加的 Z 前馈（N），供踏步记录读取
+    CrawlSupport support;
     float swing_percent;    // 摆动相百分比,指一个摆动周期内摆动的时间
     float term;             // 周期 (s)
 

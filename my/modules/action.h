@@ -99,6 +99,9 @@ extern "C" {
 extern bool posture_timed_out; // 姿态超时后禁止行走，下一次姿态动作到位后解除。
 bool Is_Low_Posture(void);
 bool Judge_Keep_State(void);
+float Upright_Support_Z(uint8_t id);
+bool Release_Stand_Trim(void);
+float Roll_Level_Error_Deg(void);
 #ifdef __cplusplus
 }
 #endif

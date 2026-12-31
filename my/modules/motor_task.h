@@ -67,6 +67,7 @@ typedef struct
 } Motor_Control;
 
 extern Motor_Control motor[MOTOR_COUNT];
+extern volatile uint32_t motor_feedback_tick[MOTOR_COUNT]; // 最近合法反馈的 HAL 毫秒时间
 
 typedef enum
 {
