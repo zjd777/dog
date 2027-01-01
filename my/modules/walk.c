@@ -57,7 +57,8 @@ static const struct
     float weight_n, hip_span_m, track_m, com_x_m, com_y_m;
 } body = {
     .weight_n = 10.0f * 9.81f, .hip_span_m = 0.43874f, .track_m = 0.326f,
-    .com_x_m = -0.065f, .com_y_m = -0.0176f,
+    //前正后负    右负左正
+    .com_x_m = -0.065f, .com_y_m = -0.0165f,
 };
 
 // Trot 对角支撑固定前馈（N），Crawl 保留三足分载和右前单腿补偿。
@@ -69,7 +70,7 @@ static const float crawl_swing_shift_share = 0.70f;
 // 仅 Crawl 的落点偏置，右前、左后向后，另两脚向前。单位 m。
 static const float crawl_diagonal_m = 0.022f;
 static const float crawl_rf_step_height_m = 0.040f;
-static const float crawl_rf_extra_m = 0.0116f; // 右前首摆少走 11.6 mm
+static const float crawl_rf_extra_m = 0.0216f; // 前进时右前落点额外前移上限
 static const float crawl_load_gain = 0.25f;
 static const float crawl_trim_limit_n = 3.0f; // 每条支撑腿承重修正上限（N）
 
@@ -82,13 +83,13 @@ static float swing_ground_z[4];
 #if LOAD_POSTURE_ACTIVE
 // 摆动相参数：提高抬脚时 Z 方向的跟踪刚度。
 static const PD walk_swing_pd = {
-    .Kp_x = 750.0f, .Kd_x = 7.0f,
-    .Kp_z = 1300.0f, .Kd_z = 16.0f, // 摆动腿提高 Z 跟踪刚度
+    .Kp_x = 750.0f, .Kd_x = 6.5f,
+    .Kp_z = 1200.0f, .Kd_z = 16.0f, // 摆动腿提高 Z 跟踪刚度
 };
 // 支撑相参数：X 方向刚度可根据蹬地效果单独调整。
 static const PD walk_stance_pd = {
-    .Kp_x = 750.0f, .Kd_x = 7.0f,
-    .Kp_z = 1100.0f, .Kd_z = 16.0f,
+    .Kp_x = 750.0f, .Kd_x = 6.f,
+    .Kp_z = 1000.0f, .Kd_z = 16.0f,
 };
 #else
 // 正式悬空行走继续使用悬空 PD 参数。
@@ -506,26 +507,30 @@ static float crawl_travel(uint8_t id, float distance)
     return distance * (right ? 1.0f + crawl.right_ratio : 1.0f - crawl.right_ratio);
 }
 
-// 右偏质心靠近两条对角边。右后起摆前机身前移，右前起摆前机身后移。
+// 后腿起摆前机身前移，前腿起摆前机身后移。
 // 对角边在质心 Y 处的交点争取留 11 mm 纵向余量，实际调平量由三足分载限制。
 static float crawl_support_shift(uint8_t id, const float start_x[4], float travel, bool preview)
 {
-    if (id != Leg_Rear_Right && id != Leg_Front_Right)
+    const bool right = id == Leg_Rear_Right || id == Leg_Front_Right;
+    // 首轮保留原排脚轨迹。第二轮起左侧也按实测支撑斜边补足余量。
+    if (!right && crawl.startup_slots)
         return 0.0f;
-    const bool rear = id == Leg_Rear_Right;
-    const int right = rear ? Leg_Front_Right : Leg_Rear_Right;
-    const int left = rear ? Leg_Rear_Left : Leg_Front_Left;
+    const bool rear = id == Leg_Rear_Right || id == Leg_Rear_Left;
+    const int single = id ^ 1U;     // 同侧另一腿
+    const int opposite = 3U - id;   // 对侧同排腿
     const float sign = rear ? -1.0f : 1.0f;
-    const float w = 0.5f - body.com_y_m / body.track_m;
+    const float w = 0.5f + (right ? -body.com_y_m : body.com_y_m) / body.track_m;
     // 时段决定最不利的时刻，实际腿号决定斜边和移重方向。
-    const float xr = start_x[right] - crawl_travel(right, travel) - sign * 0.5f * body.hip_span_m;
-    const float xl = start_x[left] - crawl_travel(left, travel) + sign * 0.5f * body.hip_span_m;
-    const float edge = w * xr + (1.0f - w) * xl;
+    const float xs = start_x[single] - crawl_travel(single, travel) - sign * 0.5f * body.hip_span_m;
+    const float xd = start_x[opposite] - crawl_travel(opposite, travel) + sign * 0.5f * body.hip_span_m;
+    const float edge = w * xs + (1.0f - w) * xd;
     // 预估时还没有下一段的实测脚位，实际换腿仍重新计算跟踪偏差。
-    const float lag = preview ? 0.0f : w * (leg[right].Foot.p.x - start_x[right]) +
-                                      (1.0f - w) * (leg[left].Foot.p.x - start_x[left]);
+    const float lag = preview ? 0.0f : w * (leg[single].Foot.p.x - start_x[single]) +
+                                      (1.0f - w) * (leg[opposite].Foot.p.x - start_x[opposite]);
     const float gap = sign * (edge - body.com_x_m) + fminf(0.0f, sign * lag);
-    return sign * fminf(0.021f, fmaxf(0.0f, 0.011f - gap));
+    // 左侧最多补 9 mm，换载剩余 2.7 mm，给短侧 3.125 mm 的推进留余量。
+    const float limit = right ? 0.021f : 0.009f;
+    return sign * fminf(limit, fmaxf(0.0f, 0.011f - gap));
 }
 
 static float crawl_landed_x(uint8_t i)
