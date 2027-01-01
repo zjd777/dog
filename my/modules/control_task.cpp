@@ -164,6 +164,9 @@ static void update_remote_state()
     switch (GetNowDogState())
     {
     case Keep:
+        // 支撑不足停步后，持续推杆不能反复卸载同一只脚。切姿态仍可正常收步。
+        if (gait_param.Walk_State == WalkSupportBlocked && !stick_moved)
+            gait_param.Walk_State = Stop;
         // 超时保持期间摇杆不能起步，重新选择姿态并到位后恢复。
         if (posture_timed_out ? (posture_selected && posture_changed) : change_posture)
         {
@@ -176,7 +179,8 @@ static void update_remote_state()
                 ChangeDogState(low_requested ? Squat : Stand);
         }
         // 起步前撤掉静站横滚调平，再按原承重高度复查四腿到位。
-        else if (!posture_timed_out && allow_walk && posture_selected && walk_requested &&
+        else if (!posture_timed_out && gait_param.Walk_State != WalkSupportBlocked &&
+                 allow_walk && posture_selected && walk_requested &&
                  Release_Stand_Trim() && Judge_Keep_State())
         {
             Set_Walk_Dire(direction);

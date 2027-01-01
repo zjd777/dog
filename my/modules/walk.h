@@ -32,6 +32,7 @@ typedef enum
     Stop = 2,
     WalkCenterPending = 3,  // Trot 等待摇杆回中满 150 ms。
     WalkCenterRequested,    // Trot 已确认回中，等整周期结束。
+    WalkSupportBlocked,     // Crawl 支撑余量不足，回 Keep 后等待松杆。
 } walk_state;
 
 typedef enum

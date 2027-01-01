@@ -18,8 +18,8 @@ float Roll_Level_Error_Deg(void)
 // 返回低侧应增加的总载荷（N），正值向右。具体能转移多少由支撑腿分载决定。
 float Walk_Roll_Transfer_N(float previous_n)
 {
-    const float limit_n = 3.0f;
-    const float roll = 0.9f * Roll_Level_Error_Deg(); // 死区外 0.9 N/°
+    const float limit_n = 2.0f; // 低侧合计最多增加 2 N
+    const float roll = 0.5f * Roll_Level_Error_Deg(); // 死区外 0.5 N/°
     const float request = fmaxf(-limit_n, fminf(limit_n, roll));
     return previous_n + 0.05f * (request - previous_n);
 }

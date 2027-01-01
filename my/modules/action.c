@@ -36,7 +36,7 @@ action_param Action_Param = {
 
     // Stand状态参数
     // 起立、直立保持和行走支撑共用，单位 m，依次为右前、右后、左后、左前。
-    .stand_height = {0.300f, 0.300f, 0.287f, 0.287f},
+    .stand_height = {0.287f, 0.287f, 0.287f, 0.287f},
     .stand_tm = 4.0f, // 起立时间（s）
     .VMC_Swing_Stand = {foot_pd, foot_pd, foot_pd, foot_pd},
     .Posctrl_stand = {0},

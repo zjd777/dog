@@ -260,7 +260,7 @@ static void begin(void)
         feedback();
     }
     assert(Release_Stand_Trim());
-    assert(leg[0].Foot_Target.p.z == -.300f && leg[1].Foot_Target.p.z == -.300f);
+    assert(leg[0].Foot_Target.p.z == -.287f && leg[1].Foot_Target.p.z == -.287f);
     assert(Judge_Keep_State());
     forward_gait = Crawl;
     Set_Walk_Dire(Front);
@@ -282,15 +282,15 @@ static void verify_stand_level(void)
         DogFSM();
         if (ms >= 4000)
             for (int i = 0; i < 4; ++i)
-                assert(fabsf(leg[i].Foot_Target.p.z - (i < 2 ? -.300f : -.287f)) < 1e-6f);
+                assert(fabsf(leg[i].Foot_Target.p.z + .287f) < 1e-6f);
         feedback();
     }
     assert(GetNowDogState() == Keep && !posture_timed_out && Judge_Keep_State());
     const float roll[] = {0.4f, 5.0f, -10.0f, 8.0f, 7.4f};
-    const float right_z[] = {-.300f, -.300f, -.292f, -.300f, -.300f};
+    const float right_z[] = {-.287f, -.287f, -.279f, -.287f, -.287f};
     const float left_z[] = {-.287f, -.2825f, -.295f, -.287f, -.2801f};
-    // 固定平地反馈时，右侧独立加长会增加四腿指令合力。
-    const float total_n[] = {124.1f, 115.1f, 124.1f, 124.1f, 110.3f};
+    // 四腿同为 287 mm，右倾时只缩短左腿。
+    const float total_n[] = {98.1f, 89.1f, 98.1f, 98.1f, 84.3f};
     for (int k = 0; k < 5; ++k)
     {
         Euler_Angle.Roll = roll[k];
@@ -308,15 +308,15 @@ static void verify_stand_level(void)
         for (int i = 0; i < 4; ++i)
         {
             assert(Action_Param.VMC_Swing_Stand[i].Feedforward_z == 0);
-            assert(Action_Param.stand_height[i] == (i < 2 ? .300f : .287f));
+            assert(Action_Param.stand_height[i] == .287f);
             sum += leg[i].VMC_Output_Force.z;
         }
         assert(fabsf(sum + total_n[k]) < .01f);
         if (k == 4)
         {
-            // 右倾 7.4° 时右侧到 300 mm 封顶，左侧仍缩短 6.9 mm。
+            // 右倾 7.4° 时右侧到 287 mm 封顶，左侧仍缩短 6.9 mm。
             for (int i = 0; i < 4; ++i)
-                assert(fabsf(-leg[i].VMC_Output_Force.z - (i < 2 ? 37.525f : 17.625f)) < .01f);
+                assert(fabsf(-leg[i].VMC_Output_Force.z - (i < 2 ? 24.525f : 17.625f)) < .01f);
         }
     }
     imu_fresh = true;
@@ -324,7 +324,7 @@ static void verify_stand_level(void)
     {
         assert(!Release_Stand_Trim());
         DogFSM();
-        assert(leg[0].Foot_Target.p.z == -.300f);
+        assert(leg[0].Foot_Target.p.z == -.287f);
     }
     assert(Release_Stand_Trim());
     DogFSM(); // 等待到位时保留支撑高度，调平不再渐入
@@ -332,7 +332,7 @@ static void verify_stand_level(void)
     for (int i = 0; i < 4; ++i)
     {
         assert(Action_Param.VMC_Swing_Stand[i].Feedforward_z == 0);
-        assert(leg[i].Foot_Target.p.z == (i < 2 ? -.300f : -.287f));
+        assert(leg[i].Foot_Target.p.z == -.287f);
     }
     Euler_Angle.Roll = 0;
 }
@@ -356,14 +356,14 @@ static void verify_crawl_compensation(void)
                 motor[m].measure.T = motor[m].target.T;
             motor_feedback_tick[m] = tick;
         }
-        Euler_Angle.Roll = ms < 600 || ms >= 1200 ? 8.0f : -8.0f;
-        imu_fresh = ms < 1800;
+        Euler_Angle.Roll = ms < 1800 ? 8.0f : -8.0f;
+        imu_fresh = ms < 600 || ms >= 1200;
         DogFSM();
         for (int i = 0; i < 4; ++i)
         {
             const float ff = gait_param.feedforward_z[i];
             if (i != crawl_order[crawl.slot])
-                assert(fabsf(leg[i].Foot_Target.p.z - (i < 2 ? -.300f : -.287f)) < 1e-6f);
+                assert(fabsf(leg[i].Foot_Target.p.z + .287f) < 1e-6f);
             assert(fabsf(ff - previous[i]) < 1.1f);
             previous[i] = ff;
             if (gait_param.Leg_State[i] == Swing)
@@ -372,7 +372,7 @@ static void verify_crawl_compensation(void)
                 assert(leg[i].VMC_Output_Force.z < 0);
         }
         if (ms % 600 != 450) continue;
-        const float expected = (float[]){3, -3, 3, 0}[ms / 600];
+        const float expected = (float[]){2, 0, 2, -2}[ms / 600];
         assert(fabsf(crawl.roll_n - expected) < .01f);
         CrawlSupport base;
         float *load = gait_param.support.load_n, *nominal = base.load_n, pitch = 0;
@@ -387,13 +387,9 @@ static void verify_crawl_compensation(void)
         assert(load[swing] == 0 && fabsf(pitch) < .001f);
         assert(fabsf(load[0] + load[1] + load[2] + load[3] - 98.1f) < .001f);
         const float shift = load[0] + load[1] - nominal[0] - nominal[1];
-        assert(fabsf(shift) <= fabsf(expected) + .01f);
+        // 这四个采样点的支撑余量足以完成请求的左右移重。
+        assert(fabsf(shift - expected) < .01f);
         assert(fabsf(shift - gait_param.support.roll_allowed_n) < .001f);
-        // 齐脚起步若没达到 3 N，必须是左前已无减载余量。
-        if (swing == Leg_Rear_Right)
-            assert(shift > 1.99f && (shift > 2.99f || fabsf(load[Leg_Front_Left]) < .001f));
-        if (swing == Leg_Front_Right) assert(shift < -2.99f);
-        if (swing == Leg_Rear_Left) assert(shift > 2.99f);
     }
     imu_fresh = true;
     Euler_Angle.Roll = 2.0f;
@@ -403,7 +399,7 @@ static void verify_crawl_compensation(void)
         Time_Points_Param.Now_Tick = 9.0f + ms * .001f;
         DogFSM();
     }
-    assert(fabsf(gait_param.support.roll_request_n - 1.35f) < .01f);
+    assert(fabsf(gait_param.support.roll_request_n - .75f) < .01f);
     Euler_Angle.Roll = 0;
     // 三脚误差为 -20、+10、+5 N，最大修正受限后仍应同比缩放。
     const float load[] = {24.525f, 24.525f, 24.525f, 0};
@@ -455,6 +451,7 @@ static void verify_crawl_join(void)
 {
     begin();
     float peak_v = 0.0f, peak_a = 0.0f;
+    float slow = 1, fast = 0, accel = 0, clearance = 1, ahead = 0, behind = 0;
     for (int ms = 0; ms <= 4800; ms += 3)
     {
         const int t = ms % 600;
@@ -470,6 +467,28 @@ static void verify_crawl_join(void)
         Time_Points_Param.Now_Tick = 9.0f + ms * .001f;
         DogFSM();
         if (ms == 0) assert(leg[1].Foot_Target.v.x == 0.0f);
+        if (ms >= 2400)
+        {
+            // 从始终着地的左侧脚读公共速度，排除右前额外后蹬。
+            const int id = crawl_order[crawl.slot];
+            const int ref = id == Leg_Rear_Left ? Leg_Front_Left : Leg_Rear_Left;
+            const foot f = leg[ref].Foot_Target;
+            const float error = crawl.start_x[ref] - f.p.x - t * .001f * .05625f;
+            ahead = fmaxf(ahead, error);
+            behind = fminf(behind, error);
+            slow = fminf(slow, -f.v.x);
+            fast = fmaxf(fast, -f.v.x);
+            accel = fmaxf(accel, fabsf(f.v.x - prev[ref].v.x) / .003f);
+            if (t >= 120 && t <= 480)
+                clearance = fminf(clearance, margin(id, body.com_x_m, body.com_y_m));
+            if (t == 120 || t == 480)
+                assert(fabsf(leg[id].Foot_Target.v.x + .05625f) < 1e-5f);
+            // 起摆和触地附近，摆动脚与着地脚的相对位置应保持不变。
+            if ((t >= 120 && t <= 144) || (t >= 447 && t <= 480))
+                assert(fabsf(leg[id].Foot_Target.v.x - f.v.x) < 1e-5f);
+            if (t == 0) assert(fabsf(crawl.start_x[ref] - crawl.end_x[ref] - .03375f) < 1e-6f);
+            assert(fabsf(f.p.x - prev[ref].p.x - .0015f * (f.v.x + prev[ref].v.x)) < 1e-5f);
+        }
         for (int i = 0; i < 4; ++i)
         {
             const foot f = leg[i].Foot_Target;
@@ -477,9 +496,11 @@ static void verify_crawl_join(void)
             {
                 assert(fabsf(f.p.x - end_x[i]) < 1e-6f);
                 assert(fabsf(f.v.x - prev[i].v.x) < .03f);
-                assert(ms % 2400 == 600 ? f.v.x > .01f : f.v.x < -.01f);
+                assert(f.v.x < -.01f);
             }
-            if (ms > 480 && (t >= 483 || t <= 120))
+            // 理想直行中，支撑脚不应向前推着机身倒退。
+            if (gait_param.Leg_State[i] == Stance) assert(f.v.x <= 1e-6f);
+            if (ms > 0 && (t >= 483 || t <= 120))
             {
                 // 位置增量应与两拍速度的梯形积分一致，防止仅改速度指令。
                 assert(fabsf(f.p.x - prev[i].p.x - .0015f * (f.v.x + prev[i].v.x)) < .00001f);
@@ -489,14 +510,18 @@ static void verify_crawl_join(void)
         }
     }
     printf("Crawl joins: peak vx %.4f m/s, ax %.3f m/s^2\n", peak_v, peak_a);
-    assert(peak_v < .476f && peak_a < 11.28f);
+    assert(peak_v < .190f && peak_a < 2.80f);
+    printf("Crawl steady: %.2f..%.2f mm/s, peak %.3f m/s^2, ripple %.3f mm, margin %.3f mm\n",
+           slow*1000, fast*1000, accel, (ahead-behind)*1000, clearance*1000);
+    assert(slow > .014f && fast < .170f && accel < 1.35f);
+    assert(ahead - behind < .01651f && clearance > .00926f);
 }
 
 static void verify_walk(void)
 {
     begin();
     int count[4] = {0};
-    const int expected[] = {1,0,2,3};
+    const int expected[] = {Leg_Rear_Left, Leg_Front_Left, Leg_Rear_Right, Leg_Front_Right};
     for (int ms = 0; ms < 7200; ms += 3)
     {
         int id = sample(ms), t = ms%600;
@@ -509,11 +534,12 @@ static void verify_walk(void)
             const float expected_lift = id == Leg_Front_Right ? .040f : .035f;
             assert(fabsf(leg[id].Foot_Target.p.z - ground - expected_lift) < 1e-6f);
         }
-        if (ms == 900) assert(fabsf(gait_param.step_length[0] - .0791f) < 1e-6f);
+        if (ms == 300) assert(fabsf(gait_param.step_length[Leg_Rear_Left] - .038f) < 1e-6f);
+        if (ms == 900) assert(fabsf(gait_param.step_length[Leg_Front_Left] - .0965f) < 1e-6f);
         if (ms >= 2400 && t == 300)
             assert(fabsf(gait_param.step_length[id] - (id == 0 ? .1316f : .120f)) < 1e-6f);
-        if (ms % 2400 == 1050) assert(fabsf(leg[0].Foot_Target.p.x - crawl.shift_x - .0066f) < 1e-6f);
-        if (ms % 2400 == 1200) assert(fabsf(leg[0].Foot_Target.p.x + .0084f) < 1e-6f);
+        if (ms % 2400 == 2280) assert(fabsf(leg[0].Foot_Target.p.x - crawl.shift_x + .0154f) < 1e-6f);
+        if (ms > 0 && ms % 2400 == 0) assert(fabsf(leg[0].Foot_Target.p.x + .0304f) < 1e-6f);
         if (ms == 900) forward_gait = Trot; // 行走途中改变选择不能切步态
     }
     for (int i = 0; i < 4; ++i) assert(abs(count[i] - 360) <= 3);
@@ -541,16 +567,16 @@ static void verify_crawl_yaw(void)
             assert(fabsf(crawl.yaw_delta - .012f) < 1e-6f);
             assert(leg[0].Foot_Target.v.x < leg[3].Foot_Target.v.x);
         }
-        if (ms == 4500) assert(crawl.yaw_delta == .030f);
+        if (ms == 4500) assert(crawl.yaw_delta == .020f);
         if (ms == 7500) assert(crawl.yaw_delta == 0);
         if (ms == 8100) assert(crawl.yaw_delta == -.020f);
-        if (ms == 8700) assert(crawl.yaw_delta == -.030f);
+        if (ms == 8700) assert(crawl.yaw_delta == -.020f);
         if (ms == 12900) assert(crawl.yaw_delta == 0);
         if (ms == 3900 || ms == 6900 || ms == 12300)
         {
-            // 分别为左后、左前、右后。纠偏稳定满一轮后检查实际规划行程。
-            const float expected = ms == 3900 ? .108f : .090f;
-            assert(id == (ms == 3900 ? 2 : (ms == 6900 ? 3 : 1)));
+            // 分别为右后、右前、左后。右前加上额外行程后封顶 150 mm。
+            const float expected = ms == 3900 ? .132f : (ms == 6900 ? .150f : .140f);
+            assert(id == (ms == 3900 ? Leg_Rear_Right : (ms == 6900 ? Leg_Front_Right : Leg_Rear_Left)));
             assert(fabsf(gait_param.step_length[id] - expected) < 1e-6f);
         }
     }
@@ -564,6 +590,7 @@ static void verify_long_crawl(void)
 {
     begin();
     uint32_t state = 1;
+    float reverse = 0, peak_reverse = 0;
     for (int ms = 0; ms < 512 * 600; ms += 3)
     {
         if (ms % 600 == 300)
@@ -572,9 +599,97 @@ static void verify_long_crawl(void)
             Euler_Angle.Yaw = (state >> 31) ? 9.0f : -9.0f;
         }
         sample(ms);
-        assert(crawl.slot == ms / 600 % 4);
+        assert(crawl.slot == (ms / 600 + 2) % 4);
+        // 各取一条支撑腿抵消左右差动，避开左后迈步时的右前额外后蹬。
+        const int id = crawl_order[crawl.slot];
+        const int left = id == Leg_Rear_Left ? Leg_Front_Left : Leg_Rear_Left;
+        const int right = id == Leg_Rear_Right ? Leg_Front_Right : Leg_Rear_Right;
+        const float vx = 0.5f * (leg[left].Foot_Target.v.x + leg[right].Foot_Target.v.x);
+        if (ms % 2400 == 0) reverse = 0;
+        reverse += .003f * fmaxf(vx, 0.0f);
+        peak_reverse = fmaxf(peak_reverse, reverse);
     }
+    printf("Crawl yaw: peak reverse travel %.3f mm per cycle\n", peak_reverse * 1000);
+    assert(peak_reverse < .00141f);
     Euler_Angle.Yaw = 0;
+}
+
+// 在真实反馈链路注入 X 偏差，分别覆盖规划拦截、卸载后拦截和纠偏换向。
+static void verify_crawl_support_stop(void)
+{
+    for (int mode = 0; mode < 3; ++mode)
+    {
+        Euler_Angle.Yaw = 0;
+        begin();
+        uint32_t state = 1;
+        int blocked_ms = -1;
+        for (int ms = 0; ms < 512 * 600; ms += 3)
+        {
+            if (mode == 2 && ms % 600 == 300)
+            {
+                state = 1664525U * state + 1013904223U;
+                Euler_Angle.Yaw = (state >> 31) ? 9.0f : -9.0f;
+            }
+            feedback();
+            // 前两种偏差只在左前卸载前或卸载末段出现，当前斜边仍有余量，但落脚前将越界。
+            const float dx = mode == 2 ? .010f : (ms >= (mode == 0 ? 600 : 714) ? -.020f : 0.0f);
+            float last_ff[4], last_z[4], last_vx[4];
+            for (int i = 0; i < 4; ++i)
+            {
+                foot f = leg[i].Foot;
+                f.p.x += dx;
+                feedback_leg(i, f);
+                last_ff[i] = gait_param.feedforward_z[i];
+                last_z[i] = leg[i].Foot_Target.p.z;
+                last_vx[i] = leg[i].Foot_Target.v.x;
+            }
+            Time_Points_Param.Now_Tick = 9.0f + ms * .001f;
+            DogFSM();
+            if (gait_param.Walk_State != WalkSupportBlocked)
+            {
+                if (mode < 2) assert(ms < 720);
+                continue;
+            }
+            if (blocked_ms < 0) blocked_ms = ms;
+            for (int i = 0; i < 4; ++i)
+            {
+                assert(gait_param.Leg_State[i] == Stance);
+                assert(fabsf(leg[i].Foot_Target.p.z - last_z[i]) < .0014f);
+                assert(fabsf(leg[i].Foot_Target.v.x - last_vx[i]) < .05f);
+                assert(fabsf(gait_param.feedforward_z[i] - last_ff[i]) < 1.1f);
+            }
+            if (GetNowDogState() == Keep) break;
+        }
+        assert(blocked_ms >= 0 && GetNowDogState() == Keep && crawl.paused);
+        if (mode == 0) assert(blocked_ms == 600);
+        if (mode == 1) assert(blocked_ms >= 720 && blocked_ms <= 723);
+        for (int i = 0; i < 4; ++i)
+        {
+            assert(leg[i].Foot_Target.p.x == crawl.start_x[i]);
+            assert(leg[i].Foot_Target.p.z == -.287f);
+            assert(gait_param.feedforward_z[i] == 0);
+        }
+        // 偏差消失，重新起步仍需从被拦截的那条腿开始。
+        const int retry = crawl_order[crawl.slot];
+        feedback();
+        Euler_Angle.Yaw = 0;
+        ChangeDogState(Walk);
+        for (int t = 0; t <= 300; t += 3)
+        {
+            feedback();
+            Time_Points_Param.Now_Tick += .003f;
+            DogFSM();
+        }
+        assert(gait_param.Leg_State[retry] == Swing);
+        Request_Walk_Stop();
+        for (int t = 303; t <= 690 && GetNowDogState() == Walk; t += 3)
+        {
+            feedback();
+            Time_Points_Param.Now_Tick += .003f;
+            DogFSM();
+        }
+        assert(GetNowDogState() == Keep);
+    }
 }
 
 // [Codex 修改] 用实际雅可比生成两只前脚的反馈力矩，短脉冲和单独的位置偏差都不应触发。
@@ -589,7 +704,7 @@ static void verify_front_contact(void)
             sample(ms);
             continue;
         }
-        const int id = ms < 1200 ? 0 : 3;
+        const int id = ms < 1200 ? Leg_Front_Left : Leg_Front_Right;
         feedback();
         foot blocked = leg[id].Foot;
         blocked.p.z = ground + .040f;
@@ -604,7 +719,8 @@ static void verify_front_contact(void)
         const float z = leg[id].Foot_Target.p.z;
         crawl_targets(&gait_param, t * .001f);
         assert(gait_param.feedforward_z[id] == 0);
-        if (t >= 402) assert(fabsf(leg[id].Foot_Target.v.x) < 1e-6f);
+        // 地面系结束前摆后，脚相对髋的速度应跟随支撑脚。
+        if (t >= 420) assert(fabsf(leg[id].Foot_Target.v.x - leg[2].Foot_Target.v.x) < 1e-6f);
         if (t <= 420) assert(crawl.blocked_height == 0);
         // [Codex 修改] 同一时刻确认受阻，右前 40 mm 轨迹剩余的下降距离更大。
         if (t >= 423)
@@ -628,7 +744,7 @@ static void verify_restart(void)
     command_reads = 0;
     for (int ms = 0; ms <= 2100; ms += 3)
     {
-        // 边界前一拍松杆，减速途中再推也要先停稳。
+        // 边界前一拍松杆，左后首步结束后先减速再停稳。
         if (ms == 597) forward_requested = false;
         if (ms == 603) forward_requested = true;
         if (ms == 750)
@@ -643,17 +759,21 @@ static void verify_restart(void)
         int id = sample(ms);
         if (ms < 600) assert(command_reads == 0);
         if (ms >= 600 && ms < 1350) assert(command_reads == 1);
-        if (ms >= 600 && ms <= 660)
+        if (ms == 600) assert(crawl.entry_vx < 0.0f);
+        if (ms == 663) assert(GetNowDogState() == Keep);
+        if (ms == 1050) assert(id == Leg_Front_Left);
+        if (ms == 1350) assert(command_reads == 2 && !crawl.paused);
+        if (ms == 1650) assert(id == Leg_Rear_Right);
+        // 右后换右前的边界仍有速度，停步要在 60 ms 内减到零。
+        if (ms >= 1950 && ms <= 2010)
         {
             assert(id == -1 && GetNowDogState() == Walk);
-            if (ms == 660)
+            if (ms == 1950) assert(crawl.entry_vx < 0.0f);
+            if (ms == 2010)
                 for (int i = 0; i < 4; ++i)
                     assert(leg[i].Foot_Target.v.x == 0 && leg[i].Foot_Target.p.x == crawl.start_x[i]);
         }
-        if (ms == 663) assert(GetNowDogState() == Keep);
-        if (ms == 1050) assert(id == 0);
-        if (ms == 1350) assert(command_reads == 2 && !crawl.paused);
-        if (ms == 1650) assert(id == 2);
+        if (ms == 2013) assert(GetNowDogState() == Keep);
     }
     assert(GetNowDogState() == Keep && Judge_Keep_State());
 }
@@ -678,7 +798,7 @@ static void verify_trot_entry(dire_state direction, int ch1)
         if (ms == 300)
         {
             assert(gait_param.Leg_State[0] == Swing && gait_param.Leg_State[2] == Swing);
-            assert(fabsf(leg[1].Foot_Target.p.z + .300f) < 1e-6f);
+            assert(fabsf(leg[1].Foot_Target.p.z + .287f) < 1e-6f);
             assert(fabsf(leg[3].Foot_Target.p.z + .287f) < 1e-6f);
         }
     }
@@ -690,7 +810,7 @@ static void verify_trot_entry(dire_state direction, int ch1)
     for (int ms = 1233; ms < 6100; ms += 3)
     {
         sample(ms);
-        assert(crawl_active);
+        assert(crawl_active && GetNowDogState() == Walk);
     }
 }
 
@@ -840,6 +960,7 @@ int main(void)
     trace = NULL;
     verify_crawl_yaw();
     verify_long_crawl();
+    verify_crawl_support_stop();
     verify_front_contact();
     verify_restart();
     for (int ch1 = 192; ch1 <= 1792; ch1 += 800)
