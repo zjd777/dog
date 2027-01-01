@@ -66,7 +66,7 @@ typedef enum
     UpHill,
     HighTrot, // 过双木桥用
     UpStep,   // 上台阶用
-    Crawl,    // [Codex 修改] 直立承重前进，单腿摆动。
+    Crawl,    // [Codex 修改] 直立前后共用，单腿摆动。
 } Gait;       // 步态
 
 typedef enum
@@ -126,7 +126,7 @@ extern GaitParam gait_param;
 #ifdef __cplusplus
 extern "C" {
 #endif
-// [Codex 修改] 在 Keep 中选 Trot 或 Crawl，进入 Walk 时锁定，途中不切换。
+// [Codex 修改] 直立前后共用 Trot 或 Crawl，进入 Walk 时锁定。下蹲固定 Trot。
 extern volatile Gait forward_gait;
 bool Is_Crawl_Active(void);
 uint8_t Posture_Step_Mask(void);

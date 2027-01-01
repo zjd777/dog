@@ -94,11 +94,11 @@ static uint8_t read_remote_input()
     return input;
 }
 
-// SBUS 持续接收。仅在 Crawl 换腿边界取一次最新指令，直立前推才继续下一腿。
-bool Crawl_Forward_Requested(void)
+// SBUS 持续接收。仅在 Crawl 换腿边界取一次最新指令，直立且保持原方向才继续下一腿。
+bool Crawl_Direction_Requested(bool backward)
 {
-    const uint8_t forward = RemoteAllowWalk | RemoteNormalPosture | RemoteForward;
-    return (remote_input & forward) == forward;
+    const uint8_t required = RemoteAllowWalk | RemoteNormalPosture | (backward ? RemoteBackward : RemoteForward);
+    return (remote_input & required) == required;
 }
 
 // [Codex 修改] 状态请求与 DogFSM 在同一个 TIM3 节拍内处理。
